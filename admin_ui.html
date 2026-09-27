@@ -966,7 +966,7 @@ function renderPreview(pv) {
     // A scene covering the camera looks identical to a dead camera. Say so here,
     // or the operator reasonably concludes the camera has failed.
     const prog = statusData && statusData.program;
-    if (prog && prog.program && prog.program !== "live" && $("previewSource").value === "auto") {
+    if (prog && prog.program && prog.program !== "live" && pv.mode === "auto") {
       stats.push(`<span class="warn-inline">showing the <b>${esc(prog.program_name)}</b> card, ` +
                  `not the camera &mdash; choose <b>Camera only</b> to check the camera</span>`);
     }
@@ -1539,7 +1539,7 @@ function renderBuses(opts) {
   // In "camera" mode it deliberately bypasses the layer, so showing it here
   // would caption a camera picture with the name of the card that is on air.
   const pv = statusData && statusData.preview;
-  const pvSource = pv && pv.running ? pv.source : null;
+  const pvSource = pv && pv.running ? pv.mode : null;
   const mjpegIsProgram = pvSource === "auto";
   const pgmBus = $("pgmImg").closest(".bus");
   if (mjpegIsProgram) {

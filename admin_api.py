@@ -611,6 +611,7 @@ class PreviewManager:
         self.lock = threading.Lock()
         self.proc = None
         self.source = "auto"
+        self.mode = "auto"      # what the operator asked for; source is what it resolved to
         self.started_at = None
         self.last_access = 0.0
         self.viewers = 0
@@ -619,7 +620,7 @@ class PreviewManager:
 
     # ---- command construction ------------------------------------------------
 
-    def _build_cmd(self, source):
+    def _build_cmd(self, source, scene_layer):
         canvas_w, canvas_h = overlay_layout.CANVAS_W, overlay_layout.CANVAS_H
         fps = 1 if PREVIEW_LOW_CPU else PREVIEW_FPS
         layout = overlay_layout.load()
@@ -662,7 +663,7 @@ class PreviewManager:
         # whole point of choosing it is to check the camera while a card is on
         # air, and painting the card over it makes the camera look dead.
         overlays = []
-        if source == "auto" and os.path.exists(SCENE_LAYER_LIST):
+        if scene_layer and os.path.exists(SCENE_LAYER_LIST):
             overlays.append((SCENE_LAYER_LIST,
                              f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease",
                              "0:0"))
@@ -726,9 +727,11 @@ class PreviewManager:
 
     def start(self, requested_source="auto"):
         with self.lock:
-            source = self._resolve_source(requested_source)
+            mode = requested_source if requested_source in ("auto", "camera", "brb") else "auto"
+            source = self._resolve_source(mode)
+            scene_layer = mode == "auto"
             if self.proc and self.proc.poll() is None:
-                if source == self.source:
+                if source == self.source and mode == self.mode:
                     self.last_access = time.monotonic()
                     return True, "already running"
                 self._stop_locked()
@@ -741,8 +744,8 @@ class PreviewManager:
             except OSError:
                 pass
 
-            cmd = self._build_cmd(source)
-            log(f"Starting preview ffmpeg (source={source}, fps={1 if PREVIEW_LOW_CPU else PREVIEW_FPS}, width={PREVIEW_WIDTH})")
+            cmd = self._build_cmd(source, scene_layer)
+            log(f"Starting preview ffmpeg (mode={mode}, source={source}, scene_layer={scene_layer}, fps={1 if PREVIEW_LOW_CPU else PREVIEW_FPS}, width={PREVIEW_WIDTH})")
             try:
                 self.proc = subprocess.Popen(
                     cmd,
@@ -754,6 +757,7 @@ class PreviewManager:
                 self.last_error = f"failed to launch ffmpeg: {e}"
                 return False, self.last_error
             self.source = source
+            self.mode = mode
             self.started_at = time.time()
             self.last_access = time.monotonic()
             self.last_error = ""
@@ -847,6 +851,7 @@ class PreviewManager:
                 "running": running,
                 "pid": pid,
                 "source": self.source if running else None,
+                "mode": self.mode if running else None,
                 "viewers": self.viewers,
                 "uptime_seconds": int(time.time() - self.started_at) if running and self.started_at else 0,
                 "has_frame": has_frame,
