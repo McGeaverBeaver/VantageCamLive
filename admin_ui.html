@@ -1066,6 +1066,7 @@ $("btnYtLoad").addEventListener("click", () => {
   // confidence monitor - the operator does not want the audio doubled.
   $("ytFrame").innerHTML =
     `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(b.id)}?autoplay=1&mute=1&rel=0"
+       referrerpolicy="strict-origin-when-cross-origin"
        allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen
        title="YouTube output"></iframe>`;
   ytLoadedId = b.id;

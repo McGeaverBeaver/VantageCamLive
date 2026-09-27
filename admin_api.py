@@ -1397,7 +1397,12 @@ class AdminHandler(BaseHTTPRequestHandler):
     def _security_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # strict-origin-when-cross-origin, not no-referrer: YouTube refuses to
+        # play an embed whose page sends no Referer (player error 153). This
+        # sends only the origin (scheme://host:port) to cross-origin
+        # destinations, never a path or query, and CSP already limits those
+        # destinations to the YouTube player and its thumbnails.
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         # frame-src is the only outbound allowance: it lets the dashboard embed
         # the YouTube player so the operator can see what actually arrives at
         # the destination. Scripts, styles and XHR stay same-origin.
