@@ -1,4 +1,4 @@
-# VantageCam Live v2.14.0
+# VantageCam Live v2.14.1
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docker Build](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/docker-build.yml/badge.svg)](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/docker-build.yml)
@@ -1424,6 +1424,15 @@ The playlist plays all MP3 files in alphabetical order, then loops back to the b
 ---
 
 ## 📜 Changelog
+
+### v2.14.1 - Presence rules now save from the WebUI
+
+**Fixed:**
+- **A presence rule built in the WebUI was lost when you clicked Save.** The Home Assistant page refreshes its live status every 5 seconds, and that refresh replaced the page's copy of the rules with the server's copy while the editor still showed yours. Save then posted the server's (empty) list, so the rule vanished with a "saved" message. The editor now keeps its own draft that only a Save, or a reload with nothing unsaved, can replace; the background refresh only updates status. Unsaved edits also survive switching to another page and back.
+- The panel now shows an **UNSAVED** badge, a "not saved yet" line on new rules and a second **Save rules** button under the list, so it is clear when a rule is live.
+- A rule with neither a scene nor an audio setting is refused with a message instead of being silently dropped by the server. `POST /api/ha/rules` now reports how many rules were not kept (`dropped`) and the save message includes the rule count.
+
+---
 
 ### v2.14.0 - Home Assistant presence rules, events and health sensors
 

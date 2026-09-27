@@ -247,6 +247,7 @@
   .prule-status { font-size: 12px; margin-top: 8px; color: var(--muted); }
   .prule-status b.on { color: var(--green); }  .prule-status b.eng { color: var(--red); }
   .prule-status b.sus { color: var(--orange); }
+  .prule-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; font-size: 12.5px; }
   .codebox { background: #0a0d12; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
              font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre;
              overflow-x: auto; color: var(--text); }
@@ -748,6 +749,7 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
       <div class="panel-head"><h2>&#127968; Presence rules</h2>
         <span class="muted">who is home &rarr; what goes on air</span>
         <span class="spacer"></span>
+        <span class="pill warn" id="pruleDirty" style="display:none" title="Edits on this page are not saved yet">UNSAVED</span>
         <button id="btnPruleAdd">+ Add rule</button>
         <button id="btnPruleSave" class="primary">&#128190; Save</button></div>
       <div class="panel-body">
@@ -1895,13 +1897,30 @@ $("btnSchedSave").addEventListener("click", async () => {
 });
 
 // ---------- home assistant ----------
-let haData = null;
+// haData is the live picture from the server and is replaced by every poll.
+// pruleDraft is the rules as edited on this page. Only a Save, or a reload
+// while nothing is unsaved, may replace it - the background poll never does,
+// otherwise a rule built between two polls would be gone before Save reads it.
+let haData = null, pruleDraft = null, pruleDirty = false;
 const PEOPLE_MODE_LABELS = { any_home: "any of these is home", all_home: "all of these are home",
                              all_away: "none of these is home", ignore: "ignore people" };
 
+function draftFromServer(presence) {
+  const pr = presence || {};
+  return { enabled: !!pr.enabled, rules: (pr.rules || []).map(r => ({
+    id: r.id, name: r.name || "", enabled: r.enabled !== false, people: (r.people || []).slice(),
+    people_mode: r.people_mode || "any_home", gate_entity: r.gate_entity || "",
+    start: r.start || "", end: r.end || "", yearly: r.yearly !== false,
+    scene: r.scene || "", audio: r.audio || "" })) };
+}
+
 async function loadHA(opts) {
-  try { haData = await api("/api/ha"); renderHA(!(opts && opts.quiet)); }
-  catch (e) { toast("Home Assistant status unavailable: " + e.message, true); }
+  const quiet = !!(opts && opts.quiet);
+  try {
+    haData = await api("/api/ha");
+    if (!pruleDraft || (!quiet && !pruleDirty)) { pruleDraft = draftFromServer(haData.presence); pruleDirty = false; }
+    renderHA(!quiet);
+  } catch (e) { toast("Home Assistant status unavailable: " + e.message, true); }
 }
 
 function renderHA(full) {
@@ -1939,20 +1958,24 @@ function renderHA(full) {
   else refreshPruleStatus();
 }
 
-function prulePeopleState(id) {
-  const p = (haData.people || []).find(x => x.id === id);
-  return p ? p.state : null;
-}
-
-function renderPrules() {
-  const pr = haData.presence || { enabled: false, rules: [] };
+function renderPruleMaster() {
+  const pr = pruleDraft || { enabled: false }, live = (haData && haData.presence) || {};
   $("pruleEnabled").checked = !!pr.enabled;
   $("pruleMaster").classList.toggle("on", !!pr.enabled);
   $("pruleBody").classList.toggle("off", !pr.enabled);
   $("pruleStateLabel").textContent = pr.enabled ? "Presence rules are on" : "Presence rules are off";
-  $("pruleStateSub").textContent = pr.enabled
-    ? (pr.engaged ? "A rule is holding a scene on air right now." : "Watching. No rule is engaged.")
+  $("pruleStateSub").textContent = pruleDirty
+    ? "Unsaved changes. Nothing takes effect until you click Save."
+    : pr.enabled ? (live.engaged ? "A rule is holding a scene on air right now." : "Watching. No rule is engaged.")
     : "Nothing changes because of who is home.";
+  $("pruleDirty").style.display = pruleDirty ? "" : "none";
+}
+
+function markPruleDirty() { pruleDirty = true; renderPruleMaster(); refreshPruleStatus(); }
+
+function renderPrules() {
+  const pr = pruleDraft || { enabled: false, rules: [] };
+  renderPruleMaster();
   if (!haData.configured) {
     $("pruleList").innerHTML = '<span class="muted">Connect Home Assistant first.</span>'; return;
   }
@@ -2006,59 +2029,94 @@ function renderPrules() {
         </div>
       </div>
       <div class="prule-status" data-status="${i}"></div>
-    </div>`).join("")
+    </div>`).join("") + `
+    <div class="prule-foot"><span class="muted" data-dirty-note></span><span class="spacer"></span>
+      <button class="primary" data-save>&#128190; Save rules</button></div>`
     : '<span class="muted">No rules yet. Add one, e.g. "when any of us is home during boating season, show the Away card".</span>';
   $("pruleList").querySelectorAll("select[data-f=scene]").forEach((sel, i) => sel.value = pr.rules[i].scene || "");
   $("pruleList").querySelectorAll(".prule").forEach(row => {
     const i = +row.dataset.i, rule = pr.rules[i];
     row.querySelectorAll("[data-f]").forEach(inp => inp.addEventListener("change", () => {
       rule[inp.dataset.f] = inp.type === "checkbox" ? inp.checked : inp.value;
-      if (inp.dataset.f === "start" || inp.dataset.f === "end" || inp.dataset.f === "yearly")
-        refreshPruleStatus();
+      markPruleDirty();
     }));
     row.querySelectorAll("[data-person]").forEach(cb => cb.addEventListener("change", () => {
       const id = cb.dataset.person;
       if (cb.checked) { if (!rule.people.includes(id)) rule.people.push(id); }
       else rule.people = rule.people.filter(x => x !== id);
+      markPruleDirty();
     }));
-    row.querySelector("[data-del]").addEventListener("click", () => { pr.rules.splice(i, 1); renderPrules(); });
+    row.querySelector("[data-del]").addEventListener("click", () => {
+      pr.rules.splice(i, 1); pruleDirty = true; renderPrules();
+    });
   });
+  const foot = $("pruleList").querySelector("[data-save]");
+  if (foot) foot.addEventListener("click", savePrules);
   refreshPruleStatus();
 }
 
 function refreshPruleStatus() {
-  const pr = haData && haData.presence; if (!pr) return;
-  pr.rules.forEach((r, i) => {
+  const pr = pruleDraft; if (!pr) return;
+  const live = {};
+  ((((haData || {}).presence) || {}).rules || []).forEach(r => { live[r.id] = r; });
+  const note = $("pruleList").querySelector("[data-dirty-note]");
+  if (note) note.textContent = pruleDirty ? "Unsaved changes - nothing takes effect until you save." : "All changes saved.";
+  pr.rules.forEach((d, i) => {
     const el = $("pruleList").querySelector(`[data-status="${i}"]`); if (!el) return;
-    const row = el.closest(".prule");
-    row.classList.toggle("engaged", !!r.engaged);
-    row.classList.toggle("true", !!r.condition_true && !r.engaged);
-    row.classList.toggle("bad", r.scene_valid === false);
+    const row = el.closest(".prule"), r = live[d.id];
+    row.classList.toggle("engaged", !!(r && r.engaged));
+    row.classList.toggle("true", !!(r && r.condition_true && !r.engaged));
+    row.classList.toggle("bad", !!(r && r.scene_valid === false));
+    if (!r) { el.innerHTML = '<b class="sus">not saved yet</b> - click Save to make this rule live'; return; }
     el.innerHTML = (r.scene_valid === false ? '<b class="sus">scene no longer exists</b> · ' : "") +
       (r.engaged ? '<b class="eng">ENGAGED - holding this on air</b>'
        : r.suspended ? '<b class="sus">stood down until the condition changes</b>'
        : r.condition_true ? '<b class="on">condition true</b>' : "condition false") +
-      (r.detail ? " · " + esc(r.detail) : "") + " <span class='muted'>(as last saved)</span>";
+      (r.detail ? " · " + esc(r.detail) : "") +
+      (pruleDirty ? " <span class='muted'>(as last saved)</span>" : "");
   });
 }
 
-$("pruleEnabled").addEventListener("change", e => {
-  haData.presence.enabled = e.target.checked; renderPrules();
-});
-$("btnPruleAdd").addEventListener("click", () => {
-  if (!haData) return;
-  haData.presence.rules.push({ id: "p" + Date.now(), name: "", enabled: true, people: [],
-    people_mode: "any_home", gate_entity: "", start: "", end: "", yearly: true,
-    scene: (sceneState && sceneState.away_scene) || "", audio: "", condition_true: false });
-  renderPrules();
-});
-$("btnPruleSave").addEventListener("click", async () => {
+function pruleProblem(draft) {
+  for (let i = 0; i < draft.rules.length; i++) {
+    const r = draft.rules[i];
+    if (!r.scene && !r.audio)
+      return `${r.name.trim() || "Rule " + (i + 1)} does nothing yet: pick a scene under "Then show" or an audio setting.`;
+  }
+  return null;
+}
+
+async function savePrules() {
+  if (!pruleDraft) return;
+  const problem = pruleProblem(pruleDraft);
+  if (problem) { toast(problem, true); return; }
+  const btns = [$("btnPruleSave"), $("pruleList").querySelector("[data-save]")].filter(Boolean);
+  btns.forEach(b => b.disabled = true);
   try {
     const r = await api("/api/ha/rules", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: haData.presence.enabled, rules: haData.presence.rules }) });
-    haData = r; toast(r.message); renderHA(true); loadEvents();
-  } catch (e) { toast(e.message, true); }
+      body: JSON.stringify({ enabled: pruleDraft.enabled, rules: pruleDraft.rules }) });
+    haData = r; pruleDraft = draftFromServer(r.presence); pruleDirty = false;
+    toast(r.message + (r.dropped ? ` ${r.dropped} rule(s) could not be kept.` : ""), !!r.dropped);
+    renderHA(true); loadEvents();
+  } catch (e) { toast("Save failed: " + e.message, true); }
+  finally { btns.forEach(b => b.disabled = false); }
+}
+
+$("pruleEnabled").addEventListener("change", e => {
+  if (!pruleDraft) return;
+  pruleDraft.enabled = e.target.checked; pruleDirty = true; renderPrules();
 });
+$("btnPruleAdd").addEventListener("click", () => {
+  if (!pruleDraft || !haData || !haData.configured) return;
+  const sceneIds = Object.keys(haData.scene_names || {}), away = sceneState && sceneState.away_scene;
+  pruleDraft.rules.push({ id: "p" + Date.now(), name: "", enabled: true, people: [],
+    people_mode: "any_home", gate_entity: "", start: "", end: "", yearly: true,
+    scene: (away && sceneIds.includes(away)) ? away : (sceneIds[0] || ""), audio: "" });
+  pruleDirty = true; renderPrules();
+  const rows = $("pruleList").querySelectorAll(".prule"), last = rows[rows.length - 1];
+  if (last) { last.scrollIntoView({ block: "nearest" }); last.querySelector("input[data-f=name]").focus(); }
+});
+$("btnPruleSave").addEventListener("click", savePrules);
 $("btnHaTest").addEventListener("click", async () => {
   try { const r = await api("/api/ha/test", { method: "POST" });
         toast("Home Assistant: " + r.message + (r.ha_version ? " (HA " + r.ha_version + ")" : "")); }

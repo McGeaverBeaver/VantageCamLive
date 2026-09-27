@@ -2058,12 +2058,17 @@ class AdminHandler(BaseHTTPRequestHandler):
             presence_rules.tick()
         except Exception as e:
             log(f"presence tick after save failed: {e}")
-        log(f"Presence rules saved: {'enabled' if saved['enabled'] else 'disabled'}, "
-            f"{len(saved['rules'])} rule(s)")
+        kept = len(saved["rules"])
+        sent = len(payload.get("rules") or [])
+        log(f"Presence rules saved: {'enabled' if saved['enabled'] else 'disabled'}, {kept} rule(s)")
         self.send_json({"ok": True,
-                        "message": ("Presence rules saved and active." if saved["enabled"]
+                        "message": (f"Presence rules saved and active ({kept} rule{'s' if kept != 1 else ''})."
+                                    if saved["enabled"]
                                     else "Presence rules saved. They are switched off, so "
                                          "nothing will change on its own."),
+                        # Rules with no scene and no audio, or beyond the limit, are not kept;
+                        # tell the caller instead of reporting a clean save.
+                        "dropped": max(0, sent - kept),
                         **ha_payload()})
 
     def _handle_schedule_save(self):

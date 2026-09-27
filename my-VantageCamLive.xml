@@ -28,6 +28,7 @@
     &#xD;
     - Home Assistant: presence rules (who is home decides what is on air), events and health sensors&#xD;
     &#xD;
+    v2.14.1: Presence rules built in the WebUI now save reliably.&#xD;
     v2.14.0: Home Assistant connector with presence rules, events into HA, MQTT health sensors.&#xD;
     v2.12.0: Scene library with seamless on-air switching (no encoder restart, so YouTube never sees a disconnect), Program/Preview monitors, and MQTT + Home Assistant autodiscovery.</Overview>
   <Category>MediaApp:Video MediaServer:Video</Category>
