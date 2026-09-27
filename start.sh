@@ -653,6 +653,20 @@ if [ "$WATCHDOG_ENABLED" = "true" ] && [ -n "$YOUTUBE_KEY" ]; then log "--- Star
     done
 ) &
 
+# --- Home Assistant connector (optional): presence rules + events into HA.
+# Supervised like the others; it can only ever read HA and swap the scene
+# layer, so no failure here can take the stream down.
+if [ -n "$HA_URL" ] && [ -n "$HA_TOKEN" ]; then
+    log "--- Starting Home Assistant connector ($HA_URL) ---"
+    (
+        while true; do
+            python3 /ha_bridge.py 2>&1 | while IFS= read -r _l; do log "$_l"; done
+            log "[HA] connector exited - restarting in 15s"
+            sleep 15
+        done
+    ) &
+fi
+
 # --- MQTT bridge (optional): Home Assistant / Node-RED control of the program bus
 # Supervised: the bridge must never be able to take the stream down, and a
 # broker that disappears must not leave the switch dead forever.

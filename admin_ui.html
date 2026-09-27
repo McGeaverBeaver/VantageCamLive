@@ -222,6 +222,34 @@
                     align-items: center; justify-content: center; gap: 10px; text-align: center;
                     padding: 18px; color: var(--muted); font-size: 13px;
                     background: repeating-linear-gradient(45deg, #0a0a0a, #0a0a0a 12px, #111 12px, #111 24px); }
+  /* home assistant */
+  .ha-conn { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .ha-conn .kv-tile { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+                      padding: 10px 12px; }
+  .ha-conn .kv-tile .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .ha-conn .kv-tile .v { font-weight: 600; margin-top: 3px; word-break: break-all; }
+  .prule { border: 1px solid var(--border); border-radius: 8px; background: var(--panel2);
+           padding: 12px; margin-bottom: 10px; }
+  .prule.engaged { border-color: var(--red); }
+  .prule.true { border-color: var(--green); }
+  .prule.bad { border-color: var(--orange); }
+  .prule-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .prule-head input[type=text] { font-weight: 600; min-width: 200px; }
+  .prule-grid { display: grid; grid-template-columns: 130px 1fr; gap: 8px 12px; align-items: start; }
+  .prule-grid label.k { color: var(--muted); font-size: 12.5px; padding-top: 6px; }
+  .people { display: flex; gap: 6px; flex-wrap: wrap; }
+  .people label { display: inline-flex; gap: 6px; align-items: center; padding: 4px 9px; border: 1px solid var(--border);
+                  border-radius: 999px; font-size: 12.5px; cursor: pointer; }
+  .people label.home { border-color: var(--green); }
+  .people input { margin: 0; }
+  .people .st { font-size: 10.5px; color: var(--muted); }
+  .people label.home .st { color: var(--green); }
+  .prule-status { font-size: 12px; margin-top: 8px; color: var(--muted); }
+  .prule-status b.on { color: var(--green); }  .prule-status b.eng { color: var(--red); }
+  .prule-status b.sus { color: var(--orange); }
+  .codebox { background: #0a0d12; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+             font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre;
+             overflow-x: auto; color: var(--text); }
   .daynight { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
               padding: 10px 12px; background: var(--panel2); border: 1px solid var(--border);
               border-radius: 8px; font-size: 12.5px; }
@@ -379,6 +407,7 @@
   <button class="nav-item" data-view="layout"><span class="ico">&#128207;</span> Overlay Layout</button>
   <button class="nav-item" data-view="sponsors"><span class="ico">&#128226;</span> Sponsors</button>
   <button class="nav-item" data-view="schedule"><span class="ico">&#128197;</span> Schedule &amp; Airtime</button>
+  <button class="nav-item" data-view="homeassistant"><span class="ico">&#127968;</span> Home Assistant</button>
   <button class="nav-item" data-view="weather"><span class="ico">&#127780;</span> Weather &amp; Alerts</button>
   <button class="nav-item" data-view="audio"><span class="ico">&#128266;</span> Audio</button>
   <div class="nav-sep">System</div>
@@ -690,6 +719,76 @@
     </div>
   </section>
 
+  <!-- ============ HOME ASSISTANT ============ -->
+  <section class="view" id="view-homeassistant">
+    <div class="view-head"><h1>Home Assistant</h1>
+      <p>VantageCam reads who is home from Home Assistant and acts on it here, without an automation on
+         the HA side. It also pushes its events into HA so you can notify on them.</p></div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#128268; Connection</h2>
+        <span class="spacer"></span>
+        <span class="pill" id="haPill">&hellip;</span>
+        <button id="btnHaTest">Test connection</button>
+        <button id="btnHaRefresh">&#8635;</button></div>
+      <div class="panel-body">
+        <div id="haNotConfigured" style="display:none">
+          <p class="muted" style="margin-top:0">Not configured. Create a <b>long-lived access token</b> in Home
+            Assistant (your profile &rarr; Security), then set these on the container and restart:</p>
+          <div class="codebox">HA_URL=http://homeassistant.local:8123
+HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
+          <p class="muted">Optional: <code>HA_VERIFY_TLS=false</code> for a self-signed HTTPS certificate,
+            <code>HA_EVENTS=false</code> to stop pushing events into HA.</p>
+        </div>
+        <div class="ha-conn" id="haConn"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#127968; Presence rules</h2>
+        <span class="muted">who is home &rarr; what goes on air</span>
+        <span class="spacer"></span>
+        <button id="btnPruleAdd">+ Add rule</button>
+        <button id="btnPruleSave" class="primary">&#128190; Save</button></div>
+      <div class="panel-body">
+        <div class="sched-master" id="pruleMaster">
+          <label class="sw"><input type="checkbox" id="pruleEnabled"><i></i></label>
+          <div>
+            <div style="font-weight:700" id="pruleStateLabel">Presence rules are off</div>
+            <div class="muted" id="pruleStateSub">Nothing changes because of who is home.</div>
+          </div>
+        </div>
+        <div class="sched-body off" id="pruleBody" style="margin-top:14px">
+          <div id="pruleList"></div>
+          <p class="muted" style="margin:10px 0 0">
+            A rule holds while its condition is true and puts things back when it stops being true.
+            If you take something else to air meanwhile, the rule stands down until its condition next changes
+            &mdash; it never fights you. Rules are checked top to bottom; the first true one wins.
+            <b>Audio changes restart the encoder</b> (a few seconds off air), scene changes do not.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#128276; Events into Home Assistant</h2></div>
+      <div class="panel-body">
+        <p class="muted" style="margin-top:0" id="haEventsIntro"></p>
+        <div class="codebox" id="haEventsExample">automation:
+  - alias: "VantageCam camera down"
+    trigger:
+      - platform: event
+        event_type: vantagecam_camera_down
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "VantageCam"
+          message: "{{ trigger.event.data.message }}"</div>
+        <p class="muted" id="haMqttNote"></p>
+      </div>
+    </div>
+  </section>
+
   <!-- ============ WEATHER ============ -->
   <section class="view" id="view-weather">
     <div class="view-head"><h1>Weather &amp; Alerts</h1><p>Rendered overlay images, served straight from disk.</p></div>
@@ -794,7 +893,7 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&
 function kv(rows) { return rows.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join(""); }
 
 // ---------- navigation ----------
-const VIEWS = ["dashboard","broadcast","layout","sponsors","schedule","weather","audio","diagnostics","logs","settings"];
+const VIEWS = ["dashboard","broadcast","layout","sponsors","schedule","homeassistant","weather","audio","diagnostics","logs","settings"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "dashboard";
   VIEWS.forEach(v => $("view-"+v).classList.toggle("active", v === name));
@@ -812,6 +911,7 @@ function lazyLoad(name) {
   }
   loaded[name] = true;
   if (name === "broadcast") loadScenes();
+  else if (name === "homeassistant") loadHA();
   else if (name === "sponsors") loadAds();
   else if (name === "schedule") loadSchedule();
   else if (name === "weather") loadOverlays();
@@ -1794,6 +1894,178 @@ $("btnSchedSave").addEventListener("click", async () => {
   } catch (e) { toast(e.message, true); }
 });
 
+// ---------- home assistant ----------
+let haData = null;
+const PEOPLE_MODE_LABELS = { any_home: "any of these is home", all_home: "all of these are home",
+                             all_away: "none of these is home", ignore: "ignore people" };
+
+async function loadHA(opts) {
+  try { haData = await api("/api/ha"); renderHA(!(opts && opts.quiet)); }
+  catch (e) { toast("Home Assistant status unavailable: " + e.message, true); }
+}
+
+function renderHA(full) {
+  if (!haData) return;
+  const st = haData.status || {};
+  const pill = $("haPill");
+  if (!haData.configured) { pill.textContent = "NOT CONFIGURED"; pill.className = "pill"; }
+  else if (st.connected) { pill.textContent = "CONNECTED"; pill.className = "pill live"; }
+  else { pill.textContent = "DISCONNECTED"; pill.className = "pill err"; }
+  $("haNotConfigured").style.display = haData.configured ? "none" : "";
+  $("btnHaTest").disabled = !haData.configured;
+  const when = t => t ? new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
+  const tiles = haData.configured ? [
+    ["Home Assistant", haData.url],
+    ["Version", st.ha_version || "—"],
+    ["Link", st.connected ? (st.mode === "websocket" ? "websocket (live)" : "REST polling") : "down"],
+    ["Entities cached", st.entity_count != null ? st.entity_count : "—"],
+    ["Last change from HA", when(st.last_event)],
+    ["Events sent to HA", st.events_sent != null ? st.events_sent : "—"],
+  ] : [];
+  if (st.error) tiles.push(["Problem", st.error]);
+  $("haConn").innerHTML = tiles.map(([k, v]) =>
+    `<div class="kv-tile"><div class="k">${esc(k)}</div><div class="v">${esc(String(v))}</div></div>`).join("");
+  $("haEventsIntro").innerHTML = haData.events_enabled
+    ? `Every timeline entry is fired into Home Assistant as <code>${esc(haData.event_prefix)}_&lt;type&gt;</code>
+       (and always as <code>${esc(haData.event_prefix)}_event</code>). Types: camera_down, camera_up,
+       encoder_start, encoder_fail, fallback_enter, fallback_exit, operator_stop, operator_start, program,
+       audio, visibility, schedule, presence, sponsor, boot.`
+    : "Event forwarding is disabled (HA_EVENTS=false).";
+  $("haMqttNote").innerHTML = "If the MQTT bridge is configured, Home Assistant also discovers binary sensors " +
+    "<b>Camera reachable</b>, <b>Encoder running</b>, <b>Broadcasting</b> and <b>Technical difficulties card</b>, " +
+    "plus a <b>Timeline</b> event entity carrying the same events.";
+  // Rules: a full render rebuilds the editor; a quiet one only refreshes live status
+  if (full || !$("pruleList").children.length) renderPrules();
+  else refreshPruleStatus();
+}
+
+function prulePeopleState(id) {
+  const p = (haData.people || []).find(x => x.id === id);
+  return p ? p.state : null;
+}
+
+function renderPrules() {
+  const pr = haData.presence || { enabled: false, rules: [] };
+  $("pruleEnabled").checked = !!pr.enabled;
+  $("pruleMaster").classList.toggle("on", !!pr.enabled);
+  $("pruleBody").classList.toggle("off", !pr.enabled);
+  $("pruleStateLabel").textContent = pr.enabled ? "Presence rules are on" : "Presence rules are off";
+  $("pruleStateSub").textContent = pr.enabled
+    ? (pr.engaged ? "A rule is holding a scene on air right now." : "Watching. No rule is engaged.")
+    : "Nothing changes because of who is home.";
+  if (!haData.configured) {
+    $("pruleList").innerHTML = '<span class="muted">Connect Home Assistant first.</span>'; return;
+  }
+  const people = haData.people || [], gates = haData.gates || [];
+  const sceneOpts = '<option value="">(leave scene as is)</option><option value="live">Camera</option>' +
+    Object.keys(haData.scene_names || {}).sort().map(id =>
+      `<option value="${esc(id)}">${esc(haData.scene_names[id])}</option>`).join("");
+  $("pruleList").innerHTML = pr.rules.length ? pr.rules.map((r, i) => `
+    <div class="prule" data-i="${i}">
+      <div class="prule-head">
+        <label class="sw"><input type="checkbox" data-f="enabled" ${r.enabled ? "checked" : ""}><i></i></label>
+        <input type="text" data-f="name" value="${esc(r.name)}" maxlength="60" placeholder="Rule name">
+        <span class="spacer"></span>
+        <button data-del="${i}" class="danger" title="Delete this rule">&#10005;</button>
+      </div>
+      <div class="prule-grid">
+        <label class="k">When</label>
+        <div>
+          <select data-f="people_mode">${Object.entries(PEOPLE_MODE_LABELS).map(([k, v]) =>
+            `<option value="${k}" ${r.people_mode === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+          <div class="people" style="margin-top:8px">${people.length ? people.map(p =>
+            `<label class="${p.state === "home" ? "home" : ""}"><input type="checkbox" data-person="${esc(p.id)}"
+               ${r.people.includes(p.id) ? "checked" : ""}> ${esc(p.name)}
+               <span class="st">${esc(p.state || "?")}</span></label>`).join("")
+            : '<span class="muted">No person entities seen from Home Assistant yet.</span>'}</div>
+        </div>
+        <label class="k">And only if</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select data-f="gate_entity"><option value="">(no extra condition)</option>${gates.map(g =>
+            `<option value="${esc(g.id)}" ${r.gate_entity === g.id ? "selected" : ""}>${esc(g.name)} (${esc(g.state || "?")})</option>`).join("")}</select>
+          <span class="muted">is on</span>
+        </div>
+        <label class="k">Between</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input type="date" data-f="start" value="${esc(r.start)}"> <span class="muted">and</span>
+          <input type="date" data-f="end" value="${esc(r.end)}">
+          <label class="muted"><input type="checkbox" data-f="yearly" ${r.yearly ? "checked" : ""}> every year</label>
+          <span class="muted">(leave blank for always)</span>
+        </div>
+        <label class="k">Then show</label>
+        <div><select data-f="scene">${sceneOpts}</select></div>
+        <label class="k">And set audio</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select data-f="audio">
+            <option value="">(leave audio as is)</option>
+            <option value="muted" ${r.audio === "muted" ? "selected" : ""}>muted</option>
+            <option value="unmuted" ${r.audio === "unmuted" ? "selected" : ""}>camera audio</option>
+            <option value="music" ${r.audio === "music" ? "selected" : ""}>music playlist</option>
+          </select>
+          <span class="muted warn-inline">restarts the encoder when it changes</span>
+        </div>
+      </div>
+      <div class="prule-status" data-status="${i}"></div>
+    </div>`).join("")
+    : '<span class="muted">No rules yet. Add one, e.g. "when any of us is home during boating season, show the Away card".</span>';
+  $("pruleList").querySelectorAll("select[data-f=scene]").forEach((sel, i) => sel.value = pr.rules[i].scene || "");
+  $("pruleList").querySelectorAll(".prule").forEach(row => {
+    const i = +row.dataset.i, rule = pr.rules[i];
+    row.querySelectorAll("[data-f]").forEach(inp => inp.addEventListener("change", () => {
+      rule[inp.dataset.f] = inp.type === "checkbox" ? inp.checked : inp.value;
+      if (inp.dataset.f === "start" || inp.dataset.f === "end" || inp.dataset.f === "yearly")
+        refreshPruleStatus();
+    }));
+    row.querySelectorAll("[data-person]").forEach(cb => cb.addEventListener("change", () => {
+      const id = cb.dataset.person;
+      if (cb.checked) { if (!rule.people.includes(id)) rule.people.push(id); }
+      else rule.people = rule.people.filter(x => x !== id);
+    }));
+    row.querySelector("[data-del]").addEventListener("click", () => { pr.rules.splice(i, 1); renderPrules(); });
+  });
+  refreshPruleStatus();
+}
+
+function refreshPruleStatus() {
+  const pr = haData && haData.presence; if (!pr) return;
+  pr.rules.forEach((r, i) => {
+    const el = $("pruleList").querySelector(`[data-status="${i}"]`); if (!el) return;
+    const row = el.closest(".prule");
+    row.classList.toggle("engaged", !!r.engaged);
+    row.classList.toggle("true", !!r.condition_true && !r.engaged);
+    row.classList.toggle("bad", r.scene_valid === false);
+    el.innerHTML = (r.scene_valid === false ? '<b class="sus">scene no longer exists</b> · ' : "") +
+      (r.engaged ? '<b class="eng">ENGAGED - holding this on air</b>'
+       : r.suspended ? '<b class="sus">stood down until the condition changes</b>'
+       : r.condition_true ? '<b class="on">condition true</b>' : "condition false") +
+      (r.detail ? " · " + esc(r.detail) : "") + " <span class='muted'>(as last saved)</span>";
+  });
+}
+
+$("pruleEnabled").addEventListener("change", e => {
+  haData.presence.enabled = e.target.checked; renderPrules();
+});
+$("btnPruleAdd").addEventListener("click", () => {
+  if (!haData) return;
+  haData.presence.rules.push({ id: "p" + Date.now(), name: "", enabled: true, people: [],
+    people_mode: "any_home", gate_entity: "", start: "", end: "", yearly: true,
+    scene: (sceneState && sceneState.away_scene) || "", audio: "", condition_true: false });
+  renderPrules();
+});
+$("btnPruleSave").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/ha/rules", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: haData.presence.enabled, rules: haData.presence.rules }) });
+    haData = r; toast(r.message); renderHA(true); loadEvents();
+  } catch (e) { toast(e.message, true); }
+});
+$("btnHaTest").addEventListener("click", async () => {
+  try { const r = await api("/api/ha/test", { method: "POST" });
+        toast("Home Assistant: " + r.message + (r.ha_version ? " (HA " + r.ha_version + ")" : "")); }
+  catch (e) { toast("Home Assistant: " + e.message, true); }
+});
+$("btnHaRefresh").addEventListener("click", () => loadHA());
+
 // ---------- scene editor ----------
 function openSceneEditor(id) {
   const sc = sceneState.scenes[id];
@@ -1969,6 +2241,7 @@ setInterval(refreshStatus, 3000);
 // Broadcast view is actually open - no point compositing frames nobody sees.
 setInterval(() => {
   if ($("view-broadcast").classList.contains("active")) { loadScenes(); }
+  if ($("view-homeassistant").classList.contains("active")) { loadHA({ quiet: true }); }
 }, 5000);
 setInterval(() => { if ($("view-dashboard").classList.contains("active")) { loadMetrics(); loadEvents(); } }, 10000);
 setInterval(() => { if ($("view-weather").classList.contains("active")) loadOverlays(); }, 60000);

@@ -26,6 +26,9 @@
     - Broadcast suite: Program/Preview monitors and switchable "away" scenes&#xD;
     - MQTT / Home Assistant control of the on-air source&#xD;
     &#xD;
+    - Home Assistant: presence rules (who is home decides what is on air), events and health sensors&#xD;
+    &#xD;
+    v2.14.0: Home Assistant connector with presence rules, events into HA, MQTT health sensors.&#xD;
     v2.12.0: Scene library with seamless on-air switching (no encoder restart, so YouTube never sees a disconnect), Program/Preview monitors, and MQTT + Home Assistant autodiscovery.</Overview>
   <Category>MediaApp:Video MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:9999]/</WebUI>
@@ -125,6 +128,14 @@
   <Config Name="Healthy Visibility" Target="HEALTHY_VISIBILITY" Default="public" Mode="" Description="Fallback restore target if the pre-outage visibility cannot be read" Type="Variable" Display="advanced" Required="false" Mask="false">public</Config>
   <Config Name="Outage Grace Seconds" Target="OUTAGE_GRACE_SECONDS" Default="120" Mode="" Description="How long the outage must persist before the broadcast is hidden" Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
   <Config Name="Recovery Grace Seconds" Target="RECOVERY_GRACE_SECONDS" Default="120" Mode="" Description="How long the stream must stay healthy before visibility is restored" Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
+
+  <!-- Home Assistant connector (optional) -->
+  <Config Name="Home Assistant URL" Target="HA_URL" Default="" Mode="" Description="Base URL of Home Assistant, e.g. http://homeassistant.local:8123. Setting this with a token enables presence rules (who is home decides what goes on air) and fires VantageCam events into HA. Leave empty to disable." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Home Assistant Token" Target="HA_TOKEN" Default="" Mode="" Description="A long-lived access token from your Home Assistant profile (Security section)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Home Assistant Verify TLS" Target="HA_VERIFY_TLS" Default="true" Mode="" Description="Set false if Home Assistant uses a self-signed HTTPS certificate." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Home Assistant Events" Target="HA_EVENTS" Default="true" Mode="" Description="Fire VantageCam's timeline entries into Home Assistant's event bus as vantagecam_&lt;type&gt; events." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Home Assistant Event Prefix" Target="HA_EVENT_PREFIX" Default="vantagecam" Mode="" Description="Prefix for the events fired into Home Assistant." Type="Variable" Display="advanced" Required="false" Mask="false">vantagecam</Config>
+  <Config Name="Home Assistant Domains" Target="HA_DOMAINS" Default="person,device_tracker,zone,input_boolean,binary_sensor,calendar,schedule,switch,input_select" Mode="" Description="Entity domains cached from Home Assistant for presence rules. Everything else is ignored." Type="Variable" Display="advanced" Required="false" Mask="false">person,device_tracker,zone,input_boolean,binary_sensor,calendar,schedule,switch,input_select</Config>
 
   <!-- MQTT / Home Assistant (optional) -->
   <Config Name="MQTT Broker" Target="MQTT_HOST" Default="" Mode="" Description="Broker address. Setting this enables the MQTT bridge and Home Assistant autodiscovery (an Away switch, a Scene selector and an On Air sensor appear by themselves). Leave empty to disable." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>

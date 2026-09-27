@@ -1,4 +1,4 @@
-# VantageCam Live v2.13.3
+# VantageCam Live v2.14.0
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docker Build](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/docker-build.yml/badge.svg)](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/docker-build.yml)
@@ -20,7 +20,8 @@ Transform a standard security camera feed into a professional broadcast without 
 ## 📋 Table of Contents
 
 - [Key Features](#-key-features)
-- [What's New in v2.13.0](#-whats-new-in-v2130)
+- [What's New in v2.14.0](#-whats-new-in-v2140)
+- [Home Assistant](#-home-assistant)
 - [Admin WebUI & Stream Preview](#-admin-webui--stream-preview)
 - [Stream Won't Start?](#-stream-wont-start)
 - [Getting Started](#-getting-started)
@@ -60,6 +61,11 @@ Transform a standard security camera feed into a professional broadcast without 
 - **Music Streaming** — Play background music from MP3 playlist instead of camera audio
 - **Simulcast** — Push the same encode to Facebook/Twitch/anything RTMP alongside YouTube
 
+### Home Assistant *(v2.14+)*
+- **Presence rules** — who is home (from HA) decides what goes on air, evaluated inside VantageCam
+- **Events into HA** — camera down, encoder failure, program changes fire as HA events for notifications
+- **Health sensors** — camera reachable, encoder running, broadcasting, fallback card, via MQTT discovery
+
 ### Broadcast Suite *(v2.12+)*
 - **Optional scheduling** — go away at sunset, come back at sunrise, without touching anything
 - **Program / Preview monitors** — see what is on air and what a take would put there
@@ -82,6 +88,42 @@ Transform a standard security camera feed into a professional broadcast without 
 - **Exponential Backoff** — Smart retry delays prevent hammering YouTube
 - **Auto-PUBLIC** — Restores stream visibility after recovery via YouTube API
 - **Discord Alerts** — Instant notifications for offline/recovery/errors
+
+---
+
+## 🚀 What's New in v2.14.0
+
+### 🏠 Home Assistant: presence-aware broadcasting
+
+VantageCam can now read **who is home** from Home Assistant and act on it itself — no HA
+automation to write. Give it your HA URL and a long-lived token, then in **Admin WebUI → Home
+Assistant** build rules like:
+
+> when **any of** Bob, Alice **is home** · and only if **Boating season** is on · between **May 1 and
+> Oct 31, every year** → show **Away** · set audio to **music**
+
+The rule engine is deliberately different from the scheduler:
+
+- **It holds while true and puts things back after.** When the last person leaves, whatever was on
+  air before the rule engaged comes back — scene and audio both.
+- **A manual take stands the rule down** until its condition next changes. If you cut to the camera
+  while everyone is home, it stays on the camera. The scheduler, MQTT and the API count as manual too.
+- **Unknown trackers are excluded, not counted as away.** A phone that dies does not make a
+  "nobody home" rule fire.
+- **Audio changes restart the encoder**; scene changes do not. The editor says so next to the audio
+  field, because a rule that flips audio every arrival reconnects YouTube every arrival.
+
+Presence arrives over HA's websocket the moment HA knows it; if the `websockets` library is somehow
+missing the connector polls the REST API every 10 seconds instead.
+
+**Events flow the other way too.** Every timeline entry fires into HA's event bus as
+`vantagecam_<type>` (and always as `vantagecam_event`), so a notification on camera loss is a
+five-line automation. If the MQTT bridge is configured, HA also discovers **Camera reachable**,
+**Encoder running**, **Broadcasting** and **Technical difficulties card** binary sensors and a
+**Timeline** event entity.
+
+Everything here is optional and off until `HA_URL` and `HA_TOKEN` are set. The connector can only
+read HA and swap the scene layer; nothing in it can take the stream down.
 
 ---
 
@@ -502,6 +544,9 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/program/still?bus=pgm\|pvw` | GET | Composited still of either bus |
 | `/api/schedule` | GET | Schedule rules plus computed next-fire times |
 | `/api/schedule` | POST | Save the schedule (`{enabled, apply_on_start, rules}`) |
+| `/api/ha` | GET | Home Assistant link status, people/gate entities, presence rules with live state |
+| `/api/ha/rules` | POST | Save presence rules (`{enabled, rules}`) — applied immediately |
+| `/api/ha/test` | POST | Check the HA URL and token |
 
 ---
 
@@ -927,6 +972,63 @@ define('YOUTUBE_REFRESH_TOKEN', 'your_refresh_token');
 
 ---
 
+## 🏠 Home Assistant
+
+### Connect
+
+1. In Home Assistant: your profile → **Security** → **Long-lived access tokens** → create one.
+2. On the container:
+   ```yaml
+   - HA_URL=http://homeassistant.local:8123
+   - HA_TOKEN=eyJhbGciOi...
+   ```
+3. Restart. **Admin WebUI → Home Assistant** shows the link (websocket or REST), HA's version, and
+   how many entities it cached. **Test connection** checks the token.
+
+### Presence rules
+
+Each rule has a condition and an action.
+
+| Part | Options |
+|:-----|:--------|
+| **When** | any of / all of / none of the selected people is home — or ignore people entirely |
+| **And only if** | an HA entity is `on` (input_boolean, binary_sensor, calendar, schedule, switch) — optional |
+| **Between** | a start and end date, optionally repeating every year — optional |
+| **Then show** | Camera, or any scene |
+| **And set audio** | leave as is / muted / camera audio / music — optional, restarts the encoder |
+
+Rules are checked top to bottom and the first true one wins. Rules hold while true and revert
+when false; a manual take while a rule is engaged stands it down until the condition next changes.
+Off by default — the master toggle enables them.
+
+### Events into Home Assistant
+
+Every timeline entry fires as `vantagecam_<type>` and as `vantagecam_event`, with
+`data.type`, `data.level`, `data.message`, `data.ts`. Types: `camera_down`, `camera_up`,
+`encoder_start`, `encoder_fail`, `fallback_enter`, `fallback_exit`, `operator_stop`,
+`operator_start`, `program`, `audio`, `visibility`, `schedule`, `presence`, `sponsor`, `boot`.
+
+```yaml
+automation:
+  - alias: "VantageCam camera down"
+    trigger:
+      - platform: event
+        event_type: vantagecam_camera_down
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "VantageCam"
+          message: "{{ trigger.event.data.message }}"
+```
+
+### Health sensors (MQTT)
+
+With the MQTT bridge configured, discovery adds four binary sensors — **Camera reachable**,
+**Encoder running**, **Broadcasting**, **Technical difficulties card** — and a **Timeline** event
+entity carrying the same events as above, for setups that prefer entities to event triggers.
+
+---
+
 ## 🚨 Alert System
 
 VantageCam supports government weather alerts from:
@@ -1181,6 +1283,19 @@ Requires the YouTube API credentials above.
 |:---------|:--------|:------------|
 | `AUDIO_API_KEY` | - | Require `X-API-Key` on the audio endpoints (port 9998). Unset means no auth — keep the port on your LAN. |
 
+### Home Assistant connector
+
+Entirely optional — with `HA_URL` or `HA_TOKEN` unset the connector never starts.
+
+| Variable | Default | Description |
+|:---------|:--------|:------------|
+| `HA_URL` | - | Home Assistant base URL, e.g. `http://homeassistant.local:8123` |
+| `HA_TOKEN` | - | A long-lived access token from your HA profile |
+| `HA_VERIFY_TLS` | `true` | Set `false` for a self-signed HTTPS certificate |
+| `HA_EVENTS` | `true` | Fire timeline entries into HA's event bus |
+| `HA_EVENT_PREFIX` | `vantagecam` | Event type prefix (`<prefix>_camera_down`, …) |
+| `HA_DOMAINS` | `person,device_tracker,zone,input_boolean,binary_sensor,calendar,schedule,switch,input_select` | Entity domains cached for rules; everything else in HA is ignored |
+
 ### MQTT / Home Assistant
 
 Entirely optional — with `MQTT_HOST` unset the bridge never starts.
@@ -1309,6 +1424,15 @@ The playlist plays all MP3 files in alphabetical order, then loops back to the b
 ---
 
 ## 📜 Changelog
+
+### v2.14.0 - Home Assistant presence rules, events and health sensors
+
+**New Features:**
+- **Home Assistant connector** (`HA_URL`, `HA_TOKEN`) — subscribes to HA's websocket for live `state_changed` events (REST polling fallback), caches people/trackers/helpers in `/config/ha_state.json`.
+- **Presence rules** in the WebUI — any/all/none of selected people home, optional gate entity, optional (yearly) date window; action is a scene and/or an audio mode. State-driven: holds while true, reverts what it changed when false, stands down on a manual take until the condition next changes. Unknown trackers are excluded rather than treated as away. Off by default.
+- **Events into HA** — every timeline entry fires as `vantagecam_<type>` and `vantagecam_event`; nothing is replayed on start.
+- **MQTT health sensors** — Camera reachable, Encoder running, Broadcasting, Technical difficulties card, plus a Timeline event entity, via discovery.
+- `/api/ha`, `/api/ha/rules`, `/api/ha/test`.
 
 ### v2.13.3 - Say what is actually on air
 

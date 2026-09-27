@@ -45,6 +45,8 @@ from urllib.parse import urlparse, parse_qs
 import overlay_layout
 import scenes
 import scene_schedule
+import presence_rules
+import ha_bridge
 import ingest_probe
 import youtube_api
 import sponsors
@@ -1233,6 +1235,38 @@ _youtube_lock = threading.Lock()
 YOUTUBE_POLL_SECONDS = 30.0
 
 
+def ha_payload():
+    """Connection status, the entities a rule can use, and the rules' state."""
+    status = {}
+    entities = {}
+    try:
+        with open(ha_bridge.STATUS_JSON) as f:
+            status = json.load(f)
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(ha_bridge.STATE_JSON) as f:
+            entities = (json.load(f) or {}).get("entities") or {}
+    except (OSError, ValueError):
+        pass
+    def pick(domains):
+        out = [{"id": eid, "name": v.get("name") or eid, "state": v.get("state")}
+               for eid, v in entities.items() if eid.split(".", 1)[0] in domains]
+        return sorted(out, key=lambda e: e["name"].lower())
+    return {
+        "configured": ha_bridge.configured(),
+        "url": ha_bridge.HA_URL,
+        "events_enabled": ha_bridge.HA_EVENTS,
+        "event_prefix": ha_bridge.HA_EVENT_PREFIX,
+        "status": status,
+        "people": pick(("person", "device_tracker")),
+        "gates": pick(("input_boolean", "binary_sensor", "calendar", "schedule",
+                       "switch", "input_select")),
+        "presence": presence_rules.status(),
+        "scene_names": {sid: sc["name"] for sid, sc in scenes.list_scenes().items()},
+    }
+
+
 def program_summary():
     """Just the on-air facts, cheap enough for the 3s status poll."""
     try:
@@ -1509,6 +1543,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json(scene_payload())
         elif path == "/api/schedule":
             self.send_json(scene_schedule.status())
+        elif path == "/api/ha":
+            self.send_json(ha_payload())
         elif path == "/api/scenes/card":
             self._serve_scene_card(query)
         elif path == "/api/program/still":
@@ -1760,6 +1796,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._handle_set_preview()
         elif path == "/api/schedule":
             self._handle_schedule_save()
+        elif path == "/api/ha/rules":
+            self._handle_ha_rules_save()
+        elif path == "/api/ha/test":
+            ok, msg, ver = ha_bridge.test_connection()
+            self.send_json({"ok": ok, "message": msg, "ha_version": ver}, 200 if ok else 502)
         elif path == "/api/scenes/save":
             self._handle_scene_save()
         elif path == "/api/scenes/delete":
@@ -1994,6 +2035,36 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.send_json({"ok": True,
                         "message": "Automatic camera-failure card updated.",
                         **scene_payload()})
+
+    def _handle_ha_rules_save(self):
+        body = self._read_body(limit=65536)
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            self.send_json({"error": "invalid JSON"}, 400)
+            return
+        if not isinstance(payload.get("rules", []), list):
+            self.send_json({"error": "'rules' must be a list"}, 400)
+            return
+        try:
+            saved = presence_rules.save({"enabled": payload.get("enabled", False),
+                                         "rules": payload.get("rules") or []})
+        except Exception as e:
+            self.send_json({"error": f"could not save rules: {e}"}, 500)
+            return
+        # Apply immediately rather than waiting for the connector's next tick,
+        # so switching the master toggle off releases an engaged rule now.
+        try:
+            presence_rules.tick()
+        except Exception as e:
+            log(f"presence tick after save failed: {e}")
+        log(f"Presence rules saved: {'enabled' if saved['enabled'] else 'disabled'}, "
+            f"{len(saved['rules'])} rule(s)")
+        self.send_json({"ok": True,
+                        "message": ("Presence rules saved and active." if saved["enabled"]
+                                    else "Presence rules saved. They are switched off, so "
+                                         "nothing will change on its own."),
+                        **ha_payload()})
 
     def _handle_schedule_save(self):
         """Whole-schedule save: the UI edits it as one document."""

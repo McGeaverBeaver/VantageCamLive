@@ -54,6 +54,21 @@ T_PROGRAM_SET = f"{PREFIX}/program/set"
 T_SCENE_STATE = f"{PREFIX}/scene/state"
 T_SCENE_SET = f"{PREFIX}/scene/set"
 T_ONAIR_STATE = f"{PREFIX}/on_air/state"
+# Health as binary sensors, so an HA automation can say "when camera goes
+# unavailable, notify me" without parsing anything.
+T_HEALTH = {k: f"{PREFIX}/{k}/state" for k in
+            ("camera_reachable", "encoder_running", "broadcasting", "fallback_active")}
+T_TIMELINE = f"{PREFIX}/timeline/event"
+HEALTH_POLL_SECONDS = 5
+CAMERA_PROBE_SECONDS = 30
+RTSP_SOURCE = os.getenv("RTSP_SOURCE", "")
+STREAM_MODE_FILE = os.path.join(CONFIG_DIR, "stream_mode")
+STREAM_PAUSED_FILE = os.path.join(CONFIG_DIR, "stream_paused")
+PID_FILE = os.path.join(CONFIG_DIR, "youtube_restreamer.pid")
+# Every type the timeline can record; HA's event entity needs the list up front
+TIMELINE_TYPES = ["boot", "encoder_start", "encoder_fail", "camera_down", "camera_up",
+                  "fallback_enter", "fallback_exit", "operator_stop", "operator_start",
+                  "audio", "program", "visibility", "sponsor", "schedule", "presence"]
 
 
 def log(msg):
@@ -116,13 +131,90 @@ def discovery_messages(state):
         "availability": avail,
         "device": device,
     }
-    return [
+    msgs = [
         (f"{DISCOVERY_PREFIX}/switch/{NODE_ID}/away/config", switch),
         (f"{DISCOVERY_PREFIX}/select/{NODE_ID}/scene/config", select),
         (f"{DISCOVERY_PREFIX}/sensor/{NODE_ID}/on_air/config", sensor),
     ]
+    for key, name, dclass, icon in (
+            ("camera_reachable", "Camera reachable", "connectivity", "mdi:cctv"),
+            ("encoder_running", "Encoder running", "running", "mdi:video-input-component"),
+            ("broadcasting", "Broadcasting", "running", "mdi:broadcast"),
+            ("fallback_active", "Technical difficulties card", "problem", "mdi:alert")):
+        msgs.append((f"{DISCOVERY_PREFIX}/binary_sensor/{NODE_ID}/{key}/config", {
+            "name": name, "unique_id": f"{NODE_ID}_{key}",
+            "state_topic": T_HEALTH[key], "payload_on": "ON", "payload_off": "OFF",
+            "device_class": dclass, "icon": icon,
+            "availability": avail, "device": device,
+        }))
+    msgs.append((f"{DISCOVERY_PREFIX}/event/{NODE_ID}/timeline/config", {
+        "name": "Timeline", "unique_id": f"{NODE_ID}_timeline",
+        "state_topic": T_TIMELINE, "event_types": TIMELINE_TYPES,
+        "icon": "mdi:timeline-clock", "availability": avail, "device": device,
+    }))
+    return msgs
     # Away switch semantics: ON takes the nominated away card to air, OFF returns
     # the camera. The scene select can pick any card (or Camera) directly.
+
+
+# ---------------------------------------------------------------- health
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _pid_is_ffmpeg(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"ffmpeg" in f.read()
+    except OSError:
+        return False
+
+
+def _rtsp_hostport(url):
+    if not url:
+        return None, None
+    hp = url.split("://", 1)[-1].rsplit("@", 1)[-1].split("/", 1)[0]
+    if ":" in hp and not hp.startswith("["):
+        host, _, port = hp.rpartition(":")
+        return host, int(port) if port.isdigit() else 554
+    return hp or None, 554
+
+
+_camera = {"at": 0.0, "ok": None}
+
+
+def camera_reachable():
+    """TCP reachability of the camera, probed at most every 30s."""
+    now = time.time()
+    if now - _camera["at"] < CAMERA_PROBE_SECONDS and _camera["ok"] is not None:
+        return _camera["ok"]
+    host, port = _rtsp_hostport(RTSP_SOURCE)
+    ok = None
+    if host:
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                ok = True
+        except OSError:
+            ok = False
+    _camera.update(at=now, ok=ok)
+    return ok
+
+
+def health():
+    pid = _read(PID_FILE)
+    running = pid.isdigit() and _pid_is_ffmpeg(int(pid))
+    paused = os.path.exists(STREAM_PAUSED_FILE)
+    return {
+        "camera_reachable": camera_reachable(),
+        "encoder_running": running,
+        "broadcasting": running and not paused,
+        "fallback_active": _read(STREAM_MODE_FILE) == "fallback",
+    }
 
 
 # ---------------------------------------------------------------- commands
@@ -163,6 +255,10 @@ class Bridge:
         self.connected = False
         self.last_published = None
         self.last_scene_sig = None
+        self.last_health = {}
+        self.last_health_at = 0.0
+        self.timeline_since = time.time()   # forward only what happens from now on
+        self.timeline_seen = set()
 
     # -- paho 1.x and 2.x differ in the constructor; support both ------------
     def _make_client(self):
@@ -197,6 +293,7 @@ class Bridge:
         client.subscribe([(T_PROGRAM_SET, 1), (T_SCENE_SET, 1)])
         self.last_scene_sig = None       # force discovery + state republish
         self.last_published = None
+        self.last_health = {}
         self.connected = True
 
     def on_message(self, client, userdata, msg):
@@ -237,6 +334,38 @@ class Bridge:
                             qos=1, retain=True)
         self.last_published = sig
 
+    def publish_health(self):
+        if time.time() - self.last_health_at < HEALTH_POLL_SECONDS:
+            return
+        self.last_health_at = time.time()
+        h = health()
+        for key, val in h.items():
+            if val is None:
+                continue                      # camera not configured: say nothing
+            if self.last_health.get(key) != val:
+                self.client.publish(T_HEALTH[key], "ON" if val else "OFF", qos=1, retain=True)
+        self.last_health = h
+
+    def publish_timeline(self):
+        """New timeline entries become HA event-entity events."""
+        try:
+            import events
+            recent = events.read(50, since=int(self.timeline_since))
+        except Exception:
+            return
+        for ev in reversed(recent):
+            key = (ev.get("ts"), ev.get("type"), ev.get("msg"))
+            if key in self.timeline_seen:
+                continue
+            etype = ev.get("type") if ev.get("type") in TIMELINE_TYPES else "boot"
+            self.client.publish(T_TIMELINE, json.dumps({
+                "event_type": etype, "level": ev.get("level"),
+                "message": ev.get("msg"), "ts": ev.get("ts")}), qos=1)
+            self.timeline_seen.add(key)
+            self.timeline_since = max(self.timeline_since, float(ev.get("ts") or 0))
+        if len(self.timeline_seen) > 500:
+            self.timeline_seen = set(list(self.timeline_seen)[-200:])
+
     def maybe_republish_discovery(self, state):
         """Re-announce when the scene library changes, so the select stays right."""
         sig = tuple(sorted((sid, s["name"]) for sid, s in state["scenes"].items()))
@@ -271,6 +400,8 @@ class Bridge:
                     state = scenes.state()
                     self.maybe_republish_discovery(state)
                     self.publish_state(state)
+                    self.publish_health()
+                    self.publish_timeline()
                 except Exception as e:                  # never die on one bad poll
                     log(f"poll error: {e}")
                 time.sleep(POLL_SECONDS)

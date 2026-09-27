@@ -85,6 +85,19 @@ services:
       # Default: 900 (15 Minutes)
       - ALERTS_UPDATE_INTERVAL=900
 
+      # --- HOME ASSISTANT CONNECTOR (optional) ---
+      # VantageCam reads who is home from HA and applies presence rules you
+      # build in Admin WebUI -> Home Assistant (e.g. "when any of us is home
+      # in boating season, show the Away card"). It also fires its events into
+      # HA (vantagecam_camera_down, ...) for notifications. Needs a long-lived
+      # access token from your HA profile.
+      # - HA_URL=http://homeassistant.local:8123
+      # - HA_TOKEN=eyJhbGciOi...
+      # - HA_VERIFY_TLS=true          # false for a self-signed certificate
+      # - HA_EVENTS=true              # fire timeline entries into HA
+      # - HA_EVENT_PREFIX=vantagecam
+      # - HA_DOMAINS=person,device_tracker,zone,input_boolean,binary_sensor,calendar,schedule,switch,input_select
+
       # --- SCENE SCHEDULING (optional) ---
       # Configured in Admin WebUI -> Broadcast -> Schedule, not here: rules are
       # stored in /config/scene_schedule.json. Off by default. Lets a scene go
