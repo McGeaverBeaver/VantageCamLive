@@ -30,6 +30,19 @@ API_BASE = "https://www.googleapis.com/youtube/v3"
 
 PRIVACY_CHOICES = ("public", "unlisted", "private")
 
+# Shared poll cache. The admin API and the watchdog are separate processes
+# that both want "what does YouTube think of our stream right now"; without a
+# shared cache each one spends quota on its own and the daily 10,000-unit
+# allowance runs out. A snapshot younger than SNAPSHOT_MAX_AGE is served from
+# this file instead of the API.
+SNAPSHOT_FILE = os.path.join(os.getenv("VANTAGECAM_CONFIG_DIR", "/config"), "youtube_snapshot.json")
+SNAPSHOT_MAX_AGE = float(os.getenv("YOUTUBE_POLL_SECONDS", "45"))
+
+# liveStreams.status.healthStatus.status values that mean "YouTube is
+# receiving usable data". 'bad' means data arrives but with problems (bitrate,
+# keyframes, audio) - still an ingest that works.
+INGEST_RECEIVING = ("good", "ok", "bad")
+
 
 class YouTubeError(Exception):
     """Raised with a human-readable message and a machine-readable kind."""
@@ -182,6 +195,125 @@ class YouTubeClient:
             return int(viewers) if viewers is not None else None
         except (TypeError, ValueError):
             return None
+
+    # ---- ingest (liveStreams) -----------------------------------------------
+
+    def get_stream_health(self, stream_key):
+        """YouTube's own verdict on the ingest behind STREAM_KEY.
+
+        This is the signal an encoder should trust: it says whether YouTube
+        is *receiving* our data, independently of whether a broadcast has
+        been bound to the stream or auto-started. Returns None when the key
+        does not belong to this channel (or is empty), else:
+            {"id", "title", "stream_status", "health", "reasons": [..]}
+        stream_status: active | inactive | ready | created | error
+        health:        good | ok | bad | noData   (None when YouTube omits it)
+        """
+        if not stream_key:
+            return None
+        params = urlencode({"part": "id,snippet,cdn,status", "mine": "true", "maxResults": 50})
+        result = self._request(f"{API_BASE}/liveStreams?{params}")
+        for item in result.get("items") or []:
+            name = (item.get("cdn", {}).get("ingestionInfo", {}) or {}).get("streamName", "")
+            if name != stream_key:
+                continue
+            status = item.get("status", {}) or {}
+            health = status.get("healthStatus", {}) or {}
+            reasons = []
+            for cs in health.get("configurationIssues") or []:
+                reason = cs.get("reason") or cs.get("description") or ""
+                if reason and reason not in reasons:
+                    reasons.append(reason[:160])
+            return {
+                "id": item.get("id"),
+                "title": item.get("snippet", {}).get("title", ""),
+                "stream_status": status.get("streamStatus"),
+                "health": health.get("status"),
+                "reasons": reasons[:5],
+            }
+        return None
+
+
+def _read_snapshot():
+    try:
+        with open(SNAPSHOT_FILE) as f:
+            data = json.load(f)
+        if isinstance(data, dict) and "at" in data:
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _write_snapshot(data):
+    tmp = SNAPSHOT_FILE + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, SNAPSHOT_FILE)
+    except OSError:
+        pass
+
+
+def invalidate_snapshot():
+    """Force the next snapshot() to query YouTube (after a privacy change etc.)."""
+    try:
+        os.remove(SNAPSHOT_FILE)
+    except OSError:
+        pass
+
+
+def snapshot(stream_key=None, max_age=None, on_error=None):
+    """One combined poll - broadcast + viewers + ingest health - shared by every
+    process through SNAPSHOT_FILE.
+
+    Returns a dict that never raises:
+        {"at": epoch, "configured": bool, "available": bool,
+         "broadcast": {...} | None, "ingest": {...} | None,
+         "kind": str, "note": str}
+    'available' is False when the API could not be reached; 'note' says why.
+    """
+    if max_age is None:
+        max_age = SNAPSHOT_MAX_AGE
+    cached = _read_snapshot()
+    if cached and max_age > 0 and time.time() - cached["at"] < max_age:
+        return cached
+
+    yt = client(on_error=on_error)
+    data = {"at": time.time(), "configured": yt.configured, "available": False,
+            "broadcast": None, "ingest": None, "kind": "", "note": ""}
+    if not yt.configured:
+        data["note"] = ("Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and "
+                        "YOUTUBE_REFRESH_TOKEN to control the broadcast from here.")
+        return data
+    try:
+        broadcast = yt.get_active_broadcast()
+        if broadcast is not None and broadcast.get("state") == "active":
+            try:
+                broadcast["viewers"] = yt.get_viewers(broadcast["id"])
+            except YouTubeError:
+                broadcast["viewers"] = None
+        elif broadcast is not None:
+            broadcast["viewers"] = None
+        data["broadcast"] = broadcast
+        if broadcast is None:
+            data["note"] = "No active or upcoming broadcast on this channel."
+        data["available"] = True
+    except YouTubeError as e:
+        data.update(kind=e.kind, note=e.message)
+        _write_snapshot(data)
+        return data
+    # Ingest health is best-effort: a channel whose key is not in the list
+    # (or a transient error) must not hide the broadcast information.
+    if stream_key:
+        try:
+            data["ingest"] = yt.get_stream_health(stream_key)
+            if data["ingest"] is None:
+                data["ingest_note"] = "The configured stream key was not found on this channel."
+        except YouTubeError as e:
+            data["ingest_note"] = e.message
+    _write_snapshot(data)
+    return data
 
 
 _default_client = None

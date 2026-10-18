@@ -1,9 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-VantageCam Self-Healing Watchdog v2.8.1
+VantageCam Self-Healing Watchdog v2.9
 Monitors YouTube stream status and automatically recovers failed streams.
 Also handles setting the broadcast to PUBLIC after recovery.
+
+v2.9 Changes:
+- Judges the stream with YouTube's own ingest health (liveStreams API) and
+  the local encoder's progress, not only "is a broadcast active". When YouTube
+  is receiving the data but has not put a broadcast live, restarting the
+  encoder cannot help, so the watchdog stands by and says so instead of
+  killing a healthy encoder every 15 minutes.
+- Every freshly (re)started encoder gets the full startup grace before it is
+  judged - previously only the container boot did, so a restart ordered by
+  the operator or the supervisor could be killed again after one check.
+- Stop/Start from the WebUI is honoured immediately, even mid-backoff.
+- A failed recovery no longer rolls straight into the next one: the offline
+  verdict has to be re-established, and after WATCHDOG_MAX_RECOVERIES futile
+  restarts in a row the watchdog stops restarting an encoder that is healthy.
+- Verification window default raised to 300s (YouTube can take minutes to
+  start a broadcast) and polled at 10s to conserve API quota.
+- The status endpoint (WATCHDOG_STATUS_URL) is now only a fallback for
+  installs without YouTube API credentials.
 
 v2.8.1 Changes:
 - Added RTSP source health check before attempting recovery
@@ -43,14 +61,34 @@ STABILITY_THRESHOLD = int(os.getenv("WATCHDOG_STABILITY_THRESHOLD", "30"))
 # RTSP Source (for health checking)
 RTSP_SOURCE = os.getenv("RTSP_SOURCE", "")
 
-# Verification settings (NEW)
-VERIFICATION_TIMEOUT = int(os.getenv("WATCHDOG_VERIFICATION_TIMEOUT", "120"))  # Extended from 60s
+# Verification settings
+# YouTube can take several minutes to auto-start a broadcast after the ingest
+# connects; a window shorter than that makes the watchdog kill a stream that
+# was about to go live.
+VERIFICATION_TIMEOUT = int(os.getenv("WATCHDOG_VERIFICATION_TIMEOUT", "300"))
+VERIFICATION_POLL = 10  # seconds between status polls while verifying (quota)
 RTSP_CHECK_ENABLED = os.getenv("WATCHDOG_RTSP_CHECK", "true").lower() == "true"
 VERBOSE_LOGGING = os.getenv("WATCHDOG_VERBOSE", "true").lower() == "true"
 
-# Initial startup delay - how long to wait before first check after boot
-# YouTube can take 3-5+ minutes to recognize a new ingest
+# Startup grace - how long a freshly started encoder gets before "offline"
+# counts against it. Applies to EVERY encoder start (boot, operator Start,
+# supervisor respawn), not just the container boot. YouTube can take 3-5+
+# minutes to recognize a new ingest.
 STARTUP_DELAY = int(os.getenv("WATCHDOG_STARTUP_DELAY", "180"))  # Default 3 minutes
+
+# How long the stream must stay "offline" (past the startup grace) before a
+# recovery is attempted. YouTube's broadcast status lags the ingest, and the
+# poll cache adds up to a minute on top; two quick polls are not evidence.
+OFFLINE_GRACE = int(os.getenv("WATCHDOG_OFFLINE_GRACE", "120"))
+
+# After this many consecutive recoveries that did not bring the stream back,
+# the watchdog stops restarting an encoder that is locally healthy (running,
+# frames advancing). Restarting a working encoder cannot fix a problem on the
+# YouTube side, and each restart gives viewers another disconnect.
+MAX_RECOVERIES = int(os.getenv("WATCHDOG_MAX_RECOVERIES", "3"))
+
+# The stream key, to look up YouTube's ingest health for OUR stream
+YOUTUBE_KEY = os.getenv("YOUTUBE_KEY", "")
 
 # YouTube API settings (for setting broadcast to PUBLIC)
 YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID", "")
@@ -186,6 +224,47 @@ def is_paused():
     would 'recover' the stream the operator just turned off.
     """
     return os.path.exists(STREAM_PAUSED_FILE)
+
+
+def interruptible_sleep(seconds, step=1.0):
+    """Sleep up to SECONDS, returning early (False) if the operator stops the
+    broadcast meanwhile. Every long wait in this file goes through here so a
+    Stop in the WebUI never has to wait out a 15-minute backoff."""
+    deadline = time.time() + seconds
+    while True:
+        if is_paused():
+            return False
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return True
+        time.sleep(min(step, remaining))
+
+
+def encoder_age():
+    """Seconds since the current encoder process started, or None if there is
+    no running encoder. Read from /proc so it is exact even when the encoder
+    was started by someone else (operator, supervisor respawn)."""
+    pid = get_ffmpeg_pid()
+    if not pid:
+        return None
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        starttime_ticks = int(fields[19])
+        hertz = os.sysconf("SC_CLK_TCK")
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+        return max(0.0, uptime - starttime_ticks / hertz)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def encoder_locally_healthy():
+    """True when an encoder is running and its progress file is advancing -
+    i.e. frames are being produced and written to the output."""
+    if get_ffmpeg_pid() is None:
+        return False
+    return check_ffmpeg_progress() is not False
 
 
 def is_fallback_mode():
@@ -366,6 +445,26 @@ def alert_credential_error(error_type, details):
                 'Proceeding with stream recovery.\n\n'
                 f'```{details}```'
             )
+        },
+        'broadcast_not_live': {
+            'title': '[WARNING] YouTube Is Receiving The Stream But Nothing Is Live',
+            'message': (
+                '**YouTube reports the ingest as healthy, yet no broadcast is live.**\n\n'
+                'Restarting the encoder cannot fix this, so the watchdog is standing by '
+                'instead of restarting. Check YouTube Studio: the stream key needs a '
+                'broadcast bound to it with **auto-start enabled**, or press **Go Live**.\n\n'
+                f'```{details}```'
+            )
+        },
+        'restarts_not_helping': {
+            'title': '[WARNING] Watchdog Standing By - Restarts Are Not Helping',
+            'message': (
+                '**Repeated encoder restarts did not bring the stream back.**\n\n'
+                'The encoder is running and producing frames, so the problem is not here. '
+                'The watchdog will not restart a healthy encoder again until the stream '
+                'goes live, the encoder itself stalls, or you press Stop/Start.\n\n'
+                f'```{details}```'
+            )
         }
     }
 
@@ -391,6 +490,13 @@ class WatchdogState:
         self.last_restart = None
         self.total_restarts = 0
         self.rtsp_was_down = False  # Track RTSP state for alerting
+        # Diagnostics for the WebUI (not control inputs)
+        self.standby = None          # reason string while restarts are suspended
+        self.failed_recoveries = 0
+        self.last_status = None
+        self.ingest_health = None
+        self.offline_since = None
+        self.last_check = None
         self.load()
 
     def load(self):
@@ -426,7 +532,13 @@ class WatchdogState:
                 'attempt': self.attempt,
                 'total_restarts': self.total_restarts,
                 'last_healthy': self.last_healthy.isoformat() if self.last_healthy else None,
-                'last_restart': self.last_restart.isoformat() if self.last_restart else None
+                'last_restart': self.last_restart.isoformat() if self.last_restart else None,
+                'standby': self.standby,
+                'failed_recoveries': self.failed_recoveries,
+                'last_status': self.last_status,
+                'ingest_health': self.ingest_health,
+                'offline_for': int(time.time() - self.offline_since) if self.offline_since else 0,
+                'last_check': self.last_check,
             }
             with open(WATCHDOG_STATE_FILE, 'w') as f:
                 json.dump(data, f)
@@ -632,7 +744,40 @@ def ensure_broadcast_public():
 #  STREAM STATUS CHECKING (IMPROVED)
 # ==============================================================================
 
+def youtube_api_configured():
+    return all([YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN])
+
+
 def check_stream_status():
+    """Is the stream live? Returns ('live' | 'offline' | 'error', snapshot).
+
+    With YouTube API credentials the answer comes straight from YouTube
+    through the snapshot cache shared with the admin API (one quota budget
+    for both). The snapshot also carries YouTube's ingest health, which the
+    recovery logic uses to tell "YouTube is not receiving us" from "YouTube
+    receives us but has not started a broadcast". Without credentials the
+    external status endpoint is polled as before.
+    """
+    if youtube_api_configured():
+        import youtube_api
+        snap = youtube_api.snapshot(stream_key=YOUTUBE_KEY)
+        if not snap.get("available"):
+            logger.warning(f"YouTube API unavailable: {snap.get('note')}")
+            return 'error', snap
+        b = snap.get("broadcast")
+        ingest = snap.get("ingest") or {}
+        health = ingest.get("health")
+        if b and b.get("state") == "active":
+            logger.info(f"Stream is LIVE ('{b.get('title', '')}', viewers: {b.get('viewers')}, "
+                        f"ingest: {health or 'n/a'})")
+            return 'live', snap
+        detail = f"lifecycle={b.get('lifecycle')}" if b else "no active broadcast"
+        logger.debug(f"Stream status: OFFLINE ({detail}, ingest: {health or 'n/a'})")
+        return 'offline', snap
+    return check_status_url(), None
+
+
+def check_status_url():
     """
     Check if the stream is live by querying the PHP status endpoint.
     Returns: 'live', 'offline', or 'error'
@@ -896,7 +1041,9 @@ def wait_for_rtsp_source(max_wait=300):
         # Wait 10 seconds between checks
         elapsed = time.time() - start_time
         logger.info(f"RTSP source still unreachable (check #{check_count}, {elapsed:.0f}s elapsed)")
-        time.sleep(10)
+        if not interruptible_sleep(10):
+            logger.info("Operator stopped the broadcast - abandoning the RTSP wait")
+            return False
 
     logger.warning(f"RTSP source did not recover within {max_wait}s")
     return False
@@ -968,9 +1115,16 @@ def restart_stream():
     # Stop FFmpeg
     stop_ffmpeg_gracefully()
 
-    # Wait for backoff period (start.sh honors the hold file in parallel)
+    # Wait for backoff period (start.sh honors the hold file in parallel).
+    # A Stop from the WebUI ends the wait at once.
     logger.info(f"Waiting {delay} seconds before allowing FFmpeg restart...")
-    time.sleep(delay)
+    if not interruptible_sleep(delay):
+        logger.info("Operator stopped the broadcast during the backoff - restart abandoned")
+        try:
+            os.remove(RESTART_HOLD_FILE)
+        except OSError:
+            pass
+        return False
 
     # FFmpeg will auto-restart via start.sh loop
     logger.info("FFmpeg should auto-restart via start.sh loop")
@@ -983,37 +1137,50 @@ def verify_stream_recovery():
     Wait for stream to come back online and verify stability.
     Returns True if stream recovered successfully, False otherwise.
 
-    v2.8.1: Extended verification window (default 120s instead of 60s)
+    v2.9: 300s default window, 10s polls, abandoned at once on operator Stop
     """
     logger.info("Waiting 20 seconds for stream to stabilize...")
-    time.sleep(20)
+    if not interruptible_sleep(20):
+        return False
 
     max_wait = VERIFICATION_TIMEOUT
     logger.info(f"Verifying stream status for up to {max_wait} seconds...")
     stable_count = 0
-    check_count = 0
-    max_checks = max_wait // 5  # 5 second intervals
+    needed = max(1, -(-STABILITY_THRESHOLD // VERIFICATION_POLL))  # ceil
+    started = time.time()
 
-    while check_count < max_checks:
-        status = check_stream_status()
+    while time.time() - started < max_wait:
+        status, snap = check_stream_status()
+        state.last_status = status
+        state.ingest_health = ingest_health(snap)
+        state.last_check = int(time.time())
+        state.save()
 
         if status == 'live':
             stable_count += 1
-            logger.info(f"Stream LIVE (stable count: {stable_count}/{STABILITY_THRESHOLD // 5})")
-
-            # Need 30 seconds of stable live status
-            if stable_count * 5 >= STABILITY_THRESHOLD:
+            logger.info(f"Stream LIVE (stable count: {stable_count}/{needed})")
+            if stable_count >= needed:
                 logger.info("[OK] Stream verified stable!")
                 return True
         else:
             stable_count = 0  # Reset if not live
-            logger.info(f"Stream status: {status}")
+            logger.info(f"Stream status: {status} ({int(time.time() - started)}s into verification, "
+                        f"ingest: {state.ingest_health or 'n/a'})")
 
-        check_count += 1
-        time.sleep(5)
+        if not interruptible_sleep(VERIFICATION_POLL):
+            logger.info("Operator stopped the broadcast - verification abandoned")
+            return False
 
     logger.warning("Stream did not recover within verification window")
     return False
+
+
+def ingest_health(snap):
+    """YouTube's ingest health from a snapshot: good | ok | bad | noData | None."""
+    if not snap:
+        return None
+    ingest = snap.get("ingest") or {}
+    return ingest.get("health")
 
 
 def validate_youtube_credentials():
@@ -1154,24 +1321,31 @@ def run_watchdog():
         logger.info("Watchdog is DISABLED (WATCHDOG_ENABLED=false)")
         return
 
-    if not STATUS_URL:
-        logger.error("WATCHDOG_STATUS_URL not set - watchdog cannot function")
+    if not STATUS_URL and not youtube_api_configured():
+        logger.error("Neither YouTube API credentials nor WATCHDOG_STATUS_URL are set - "
+                     "watchdog cannot function")
         return
 
     # Mask RTSP credentials for logging
     safe_rtsp = mask_rtsp_url(RTSP_SOURCE)
 
     logger.info("=" * 50)
-    logger.info("VANTAGECAM SELF-HEALING WATCHDOG v2.8.1 STARTED")
+    logger.info("VANTAGECAM SELF-HEALING WATCHDOG v2.9 STARTED")
     logger.info("=" * 50)
-    logger.info(f"Status URL: {STATUS_URL}")
+    if youtube_api_configured():
+        logger.info("Status source: YouTube Data API (direct)"
+                    + (f"; fallback URL ignored: {STATUS_URL}" if STATUS_URL else ""))
+    else:
+        logger.info(f"Status source: {STATUS_URL}")
     logger.info(f"RTSP Source: {safe_rtsp or 'Not configured'}")
     logger.info(f"Check interval: {CHECK_INTERVAL}s")
     logger.info(f"Initial delay: {INITIAL_DELAY}s")
     logger.info(f"Max backoff delay: {MAX_DELAY}s")
     logger.info(f"Stability threshold: {STABILITY_THRESHOLD}s")
     logger.info(f"Verification timeout: {VERIFICATION_TIMEOUT}s")
-    logger.info(f"Startup delay: {STARTUP_DELAY}s")
+    logger.info(f"Startup grace (every encoder start): {STARTUP_DELAY}s")
+    logger.info(f"Offline grace before recovery: {OFFLINE_GRACE}s")
+    logger.info(f"Max futile recoveries before standing by: {MAX_RECOVERIES}")
     logger.info(f"RTSP health check: {'Enabled' if RTSP_CHECK_ENABLED else 'Disabled'}")
     logger.info(f"Verbose logging: {'Enabled' if VERBOSE_LOGGING else 'Disabled'}")
     logger.info("=" * 50)
@@ -1190,9 +1364,11 @@ def run_watchdog():
 
     logger.info("=" * 50)
 
-    # Initial delay to let everything start up
+    # Initial delay to let everything start up (the per-encoder startup grace
+    # in the loop below covers restarts; this one just avoids a burst of
+    # pointless polls while the container is still booting)
     logger.info(f"Waiting {STARTUP_DELAY} seconds for initial stream startup...")
-    time.sleep(STARTUP_DELAY)
+    interruptible_sleep(STARTUP_DELAY)
 
     visibility = VisibilityManager()
     if visibility.enabled:
@@ -1204,19 +1380,57 @@ def run_watchdog():
     consecutive_live = 0
     last_public_check = datetime.now() - timedelta(hours=1)  # Force initial check
     alerted_offline = False  # Track if we've already sent offline alert
+    was_paused = False
+
+    def enter_standby(reason, detail):
+        """Suspend restarts and say why - once per episode."""
+        if state.standby != reason:
+            state.standby = reason
+            logger.warning(f"STANDING BY ({reason}): {detail}")
+            record_event("watchdog_standby", f"Watchdog standing by: {detail}", "warn")
+            alert_credential_error(reason, detail)
+        state.save()
+
+    def clear_counters():
+        nonlocal consecutive_offline, consecutive_live
+        consecutive_offline = 0
+        consecutive_live = 0
+        state.offline_since = None
+        state.failed_recoveries = 0
+        state.standby = None
 
     while True:
         try:
             if is_paused():
-                logger.info("Broadcast is stopped by the operator - watchdog standing down")
-                consecutive_offline = 0
+                if not was_paused:
+                    logger.info("Broadcast is stopped by the operator - watchdog standing down")
+                    was_paused = True
+                    clear_counters()
+                    state.attempt = 0
+                    state.last_status = "stopped"
+                    state.save()
                 time.sleep(CHECK_INTERVAL)
                 continue
+            if was_paused:
+                # Operator pressed Start: this is a fresh start, judged afresh.
+                # The encoder-age grace below gives YouTube the full startup
+                # window before "offline" means anything.
+                was_paused = False
+                logger.info(f"Broadcast resumed by the operator - counters reset, "
+                            f"giving the new encoder {STARTUP_DELAY}s before judging it")
+                clear_counters()
+                state.attempt = 0
+                state.save()
 
-            status = check_stream_status()
+            now = time.time()
+            status, snap = check_stream_status()
+            health = ingest_health(snap)
+            state.last_status = status
+            state.ingest_health = health
+            state.last_check = int(now)
 
             # A broadcast is "unhealthy" for visibility purposes when the BRB
-            # screen is up, or the status endpoint says offline.
+            # screen is up, or YouTube says offline.
             visibility.update(in_outage=(is_fallback_mode() or status == 'offline'))
 
             if status == 'live':
@@ -1228,8 +1442,14 @@ def run_watchdog():
                             f"Stream back online after {consecutive_offline} offline checks.\n"
                             f"Total restarts this session: {state.total_restarts}")
                         alerted_offline = False
+                if state.standby:
+                    logger.info(f"Stream is live again - leaving standby ({state.standby})")
+                    record_event("watchdog_resume", "Stream live again - watchdog resumed", "success")
                 consecutive_offline = 0
                 consecutive_live += 1
+                state.offline_since = None
+                state.failed_recoveries = 0
+                state.standby = None
 
                 if state.attempt == 0:
                     state.reset_backoff()  # Refresh last_healthy timestamp
@@ -1239,6 +1459,8 @@ def run_watchdog():
                     # reset it immediately, defeating the threshold)
                     state.reset_backoff()
                     logger.info("Backoff counter reset after stable connection")
+                else:
+                    state.save()
 
                 # Periodically check/set broadcast to PUBLIC (every 5 minutes while live)
                 if (datetime.now() - last_public_check).total_seconds() > 300:
@@ -1248,33 +1470,79 @@ def run_watchdog():
             elif status == 'offline':
                 consecutive_offline += 1
                 consecutive_live = 0
-                logger.warning(f"Stream OFFLINE (consecutive: {consecutive_offline})")
+                if state.offline_since is None:
+                    state.offline_since = now
+                age = encoder_age()
+                offline_for = int(now - state.offline_since)
 
-                # Require 2 consecutive offline checks before restart (to avoid false positives)
-                if consecutive_offline >= 2:
-                    # Check if we're in fallback mode - if so, start.sh is handling recovery
-                    if is_fallback_mode():
-                        logger.info("In fallback mode - start.sh is handling camera recovery, skipping watchdog restart")
-                        consecutive_offline = 0  # Reset counter since this is expected
-                        time.sleep(CHECK_INTERVAL)
-                        continue
+                if age is not None and age < STARTUP_DELAY:
+                    # Somebody (operator, supervisor, this watchdog) just
+                    # started an encoder. YouTube needs minutes to create and
+                    # auto-start a broadcast; judging it now kills it before
+                    # it ever had the chance to go live.
+                    logger.info(f"Stream OFFLINE but the encoder started {int(age)}s ago - "
+                                f"waiting out the {STARTUP_DELAY}s startup grace "
+                                f"(ingest: {health or 'n/a'})")
+                    state.offline_since = now  # the clock starts after the grace
+                    state.save()
 
-                    logger.warning("Stream confirmed OFFLINE - initiating recovery")
+                elif is_fallback_mode():
+                    # start.sh is handling camera recovery; the BRB encoder is
+                    # what is (or is not) on air, nothing here can help.
+                    logger.info("In fallback mode - start.sh is handling camera recovery, "
+                                "skipping watchdog restart")
+                    consecutive_offline = 0
+                    state.offline_since = None
+                    state.save()
+
+                elif consecutive_offline < 2 or offline_for < OFFLINE_GRACE:
+                    logger.warning(f"Stream OFFLINE for {offline_for}s (grace {OFFLINE_GRACE}s, "
+                                   f"check {consecutive_offline}, ingest: {health or 'n/a'})")
+                    state.save()
+
+                elif health in ("good", "ok", "bad"):
+                    # YouTube IS receiving our data. No broadcast is live
+                    # because of something on the YouTube side (auto-start
+                    # off, broadcast not bound, Studio waiting for Go Live).
+                    # Killing a working encoder only adds a disconnect.
+                    enter_standby('broadcast_not_live',
+                                  f"Offline for {offline_for}s while YouTube reports the ingest as "
+                                  f"'{health}'" + (f" ({', '.join((snap.get('ingest') or {}).get('reasons') or [])})"
+                                                   if (snap.get('ingest') or {}).get('reasons') else "")
+                                  + f". Encoder running: {get_ffmpeg_pid() is not None}.")
+
+                elif state.failed_recoveries >= MAX_RECOVERIES and encoder_locally_healthy():
+                    enter_standby('restarts_not_helping',
+                                  f"{state.failed_recoveries} recoveries in a row failed; the encoder "
+                                  f"is running and producing frames (ingest: {health or 'unknown'}). "
+                                  f"Offline for {offline_for}s.")
+
+                else:
+                    if state.standby:
+                        logger.info(f"Leaving standby ({state.standby}): new evidence "
+                                    f"(ingest: {health or 'n/a'}, encoder healthy: {encoder_locally_healthy()})")
+                        state.standby = None
+                    logger.warning(f"Stream confirmed OFFLINE for {offline_for}s "
+                                   f"(ingest: {health or 'n/a'}) - initiating recovery")
 
                     # Send Discord alert (only once per offline event)
                     if not alerted_offline:
                         alert_credential_error('stream_offline',
-                            f"Stream went offline. Attempting recovery...\n"
+                            f"Stream went offline (ingest health: {health or 'unknown'}). "
+                            f"Attempting recovery...\n"
                             f"Attempt #{state.attempt + 1}")
                         alerted_offline = True
 
-                    # Verify recovery only if a restart actually happened
-                    if restart_stream() and verify_stream_recovery():
+                    restarted = restart_stream()
+                    if restarted and verify_stream_recovery():
                         consecutive_offline = 0
+                        state.offline_since = None
+                        state.failed_recoveries = 0
+                        state.save()
 
                         # Ensure broadcast is PUBLIC after recovery
                         logger.info("Checking broadcast visibility after recovery...")
-                        time.sleep(10)  # Give YouTube a moment
+                        interruptible_sleep(10)  # Give YouTube a moment
                         ensure_broadcast_public()
                         last_public_check = datetime.now()
 
@@ -1283,12 +1551,24 @@ def run_watchdog():
                             f"Stream successfully recovered!\n"
                             f"Total restarts this session: {state.total_restarts}")
                         alerted_offline = False
+                    elif restarted:
+                        # The verdict has to be re-established from scratch
+                        # before the next attempt - otherwise one failed
+                        # recovery rolls straight into the next kill.
+                        state.failed_recoveries += 1
+                        consecutive_offline = 0
+                        state.offline_since = None
+                        state.save()
+                        logger.warning(f"Recovery #{state.failed_recoveries} did not bring the stream "
+                                       f"back - re-evaluating from scratch")
                     else:
-                        logger.warning("Recovery verification failed - will retry on next loop")
+                        state.save()
+                        logger.info("No restart performed this cycle (see above) - will re-check")
 
             else:  # status == 'error'
                 # Don't restart on errors - could be network issue with status endpoint
                 logger.warning("Status check returned error - will retry")
+                state.save()
 
             # Also check FFmpeg progress as secondary health indicator
             # (skip while in fallback mode - the BRB encoder owns the file and
@@ -1297,6 +1577,14 @@ def run_watchdog():
                 progress_status = check_ffmpeg_progress()
                 if status == 'live' and progress_status is False:
                     logger.warning("FFmpeg progress check failed despite 'live' status - monitoring...")
+                if state.standby and get_ffmpeg_pid() is not None and progress_status is False:
+                    # The encoder itself is now sick: that IS something a
+                    # restart fixes, so the standby no longer applies.
+                    logger.warning(f"Encoder stalled while standing by ({state.standby}) - "
+                                   f"restarts re-enabled")
+                    state.standby = None
+                    state.failed_recoveries = 0
+                    state.save()
 
             time.sleep(CHECK_INTERVAL)
 

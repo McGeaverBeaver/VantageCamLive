@@ -333,6 +333,12 @@ def parse_progress():
 
 RESTART_HOLD_FILE = os.path.join(CONFIG_DIR, "restart_hold")
 STREAM_PAUSED_FILE = os.path.join(CONFIG_DIR, "stream_paused")
+# Touching this ends any backoff sleep in start.sh's supervisor at once
+RETRY_NOW_FILE = os.path.join(CONFIG_DIR, "retry_now")
+# Written by start.sh: what the supervisor is doing (starting / running /
+# retry_wait / stopped / fallback), the attempt count, when the next attempt
+# is due and the last FFmpeg error line.
+SUPERVISOR_STATE_FILE = os.path.join(CONFIG_DIR, "supervisor_state.json")
 # MediaMTX mode only: the local encoder that composes the overlays. In that
 # mode youtube_restreamer.pid is just the re-streaming leg, which draws nothing.
 COMPOSITOR_PID_FILE = os.path.join(CONFIG_DIR, "compositor.pid")
@@ -366,18 +372,42 @@ def stop_broadcast():
     return True, "Broadcast stopped. It will stay stopped until you press Start."
 
 
+def nudge_supervisor():
+    """Cancel every pending wait: the watchdog's restart hold and the
+    supervisor's own startup/output backoff. The encoder relaunches within a
+    couple of seconds instead of at the end of the countdown."""
+    try:
+        os.remove(RESTART_HOLD_FILE)
+    except OSError:
+        pass
+    try:
+        with open(RETRY_NOW_FILE, "w") as f:
+            f.write(str(int(time.time())))
+    except OSError:
+        pass
+
+
 def start_broadcast():
-    """Clear the pause flag (and any pending backoff) so publishing resumes."""
+    """Clear the pause flag (and any pending backoff) so publishing resumes.
+
+    When the broadcast is not paused but the encoder is between attempts,
+    Start means "retry now": the operator has fixed something and should not
+    have to wait out the backoff (or press Stop first, as they used to)."""
     existed = broadcast_is_paused()
-    for path in (STREAM_PAUSED_FILE, RESTART_HOLD_FILE):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    log("Broadcast STARTED by operator")
-    events.record("operator_start", "Broadcast started from the WebUI", "success")
-    return True, ("Broadcast starting - the encoder comes up within a few seconds."
-                  if existed else "Broadcast was already running.")
+    try:
+        os.remove(STREAM_PAUSED_FILE)
+    except OSError:
+        pass
+    nudge_supervisor()
+    if existed:
+        log("Broadcast STARTED by operator")
+        events.record("operator_start", "Broadcast started from the WebUI", "success")
+        return True, "Broadcast starting - the encoder comes up within a few seconds."
+    if get_broadcast_pid() is not None:
+        return True, "Broadcast was already running."
+    log("Operator asked for an immediate retry")
+    events.record("operator_start", "Retry requested from the WebUI", "info")
+    return True, "Retrying now - any pending backoff was cancelled."
 
 
 def signal_broadcast_restart(reason):
@@ -1062,11 +1092,29 @@ def build_status():
     except ValueError:
         hold_remaining = 0
 
+    supervisor = {}
+    try:
+        with open(SUPERVISOR_STATE_FILE) as f:
+            supervisor = json.load(f)
+    except (OSError, ValueError):
+        supervisor = {}
+    if not isinstance(supervisor, dict):
+        supervisor = {}
+    # The file says what the supervisor last reported; reconcile it with the
+    # process table so a crashed supervisor cannot leave "running" on screen.
+    if pid is None and supervisor.get("phase") in ("running", "fallback"):
+        supervisor["phase"] = "starting"
+    try:
+        supervisor["next_retry_in"] = max(0, int(supervisor.get("next_retry_at") or 0) - int(now))
+    except (TypeError, ValueError):
+        supervisor["next_retry_in"] = 0
+
     return {
         "time": int(now),
         "stream": {
             "mode": stream_mode,
             "restart_hold_seconds": hold_remaining,
+            "supervisor": supervisor,
             "paused": broadcast_is_paused(),
             "broadcasting": pid is not None,
             "pid": pid,
@@ -1230,9 +1278,10 @@ metrics = MetricsHistory()
 
 # YouTube broadcast info is polled on a slow timer of its own: /api/status is
 # hit every few seconds by the browser, and the Data API has a daily quota.
-_youtube_cache = {"at": 0.0, "data": None}
+# The poll itself lives in youtube_api.snapshot(), cached in a file shared
+# with the watchdog so both processes spend one quota budget, not two.
 _youtube_lock = threading.Lock()
-YOUTUBE_POLL_SECONDS = 30.0
+YOUTUBE_POLL_SECONDS = youtube_api.SNAPSHOT_MAX_AGE
 
 
 def ha_payload():
@@ -1286,7 +1335,8 @@ def scene_payload():
 
 
 def youtube_broadcast_info(force=False):
-    """Current broadcast (title, visibility, viewers), cached.
+    """Current broadcast (title, visibility, viewers) plus YouTube's verdict
+    on our ingest, cached.
 
     Never raises: the WebUI degrades to 'unavailable' with the reason rather
     than failing the whole status payload.
@@ -1297,29 +1347,18 @@ def youtube_broadcast_info(force=False):
                 "note": "Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and "
                         "YOUTUBE_REFRESH_TOKEN to control the broadcast from here."}
     with _youtube_lock:
-        age = time.monotonic() - _youtube_cache["at"]
-        if not force and _youtube_cache["data"] is not None and age < YOUTUBE_POLL_SECONDS:
-            return _youtube_cache["data"]
         try:
-            broadcast = yt.get_active_broadcast()
-            if broadcast is None:
-                data = {"configured": True, "available": True, "broadcast": None,
-                        "note": "No active or upcoming broadcast on this channel."}
-            else:
-                viewers = None
-                if broadcast.get("state") == "active":
-                    try:
-                        viewers = yt.get_viewers(broadcast["id"])
-                    except youtube_api.YouTubeError:
-                        viewers = None
-                data = {"configured": True, "available": True,
-                        "broadcast": {**broadcast, "viewers": viewers}}
-        except youtube_api.YouTubeError as e:
-            data = {"configured": True, "available": False,
-                    "kind": e.kind, "note": e.message}
-        _youtube_cache["at"] = time.monotonic()
-        _youtube_cache["data"] = data
-        return data
+            snap = youtube_api.snapshot(stream_key=YOUTUBE_KEY, max_age=0 if force else None)
+        except Exception as e:                       # never break /api/status
+            return {"configured": True, "available": False, "kind": "api_error",
+                    "note": f"YouTube poll failed: {e}"}
+    data = {"configured": True, "available": bool(snap.get("available")),
+            "broadcast": snap.get("broadcast"), "note": snap.get("note", ""),
+            "ingest": snap.get("ingest"), "ingest_note": snap.get("ingest_note", ""),
+            "polled_at": int(snap.get("at") or 0)}
+    if not data["available"]:
+        data["kind"] = snap.get("kind", "api_error")
+    return data
 
 
 def _inspect_stream_key():
@@ -1764,15 +1803,14 @@ class AdminHandler(BaseHTTPRequestHandler):
             ok, msg = signal_broadcast_restart("manual restart from WebUI")
             self.send_json({"ok": ok, "message": msg}, 200 if ok else 409)
         elif path == "/api/stream/retry-now":
-            # Cancel a pending watchdog backoff so the supervisor respawns
-            # immediately instead of sitting out the remaining hold.
-            try:
-                os.remove(RESTART_HOLD_FILE)
+            # Cancel a pending watchdog hold AND the supervisor's own backoff
+            # so the encoder respawns immediately instead of sitting out the
+            # remaining countdown.
+            if broadcast_is_paused():
+                self.send_json({"ok": False, "message": "The broadcast is stopped - press Start instead"}, 409)
+            else:
+                nudge_supervisor()
                 self.send_json({"ok": True, "message": "Backoff cancelled - the encoder will respawn within a couple of seconds"})
-            except FileNotFoundError:
-                self.send_json({"ok": True, "message": "No backoff was pending"})
-            except OSError as e:
-                self.send_json({"ok": False, "message": str(e)}, 500)
         elif path == "/api/weather/refresh":
             ok, msg = refresh_weather_now()
             self.send_json({"ok": ok, "message": msg}, 200 if ok else 409)
@@ -1841,7 +1879,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             applied = yt.set_privacy(broadcast["id"], privacy)
             log(f"Broadcast visibility set to {applied}")
             events.record("visibility", f"Visibility set to {applied} from the WebUI")
-            _youtube_cache["at"] = 0          # force the next poll to re-read
+            youtube_api.invalidate_snapshot()  # force the next poll to re-read
             self.send_json({"ok": True, "privacy": applied,
                             "message": f"Visibility set to {applied}."})
         except youtube_api.YouTubeError as e:

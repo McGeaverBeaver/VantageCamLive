@@ -71,6 +71,15 @@ ADS_BASE="/config/ads"
 FLASH_ON_DURATION="${FLASH_ON_DURATION:-0.7}"
 FLASH_OFF_DURATION="${FLASH_OFF_DURATION:-0.3}"
 WATCHDOG_ENABLED="${WATCHDOG_ENABLED:-false}"
+# Seconds to let the ingest drop a finished RTMP session before publishing
+# again with the same stream key. Reconnecting the instant the old encoder
+# dies races YouTube's teardown of the previous session.
+RECONNECT_SETTLE_SECONDS="${RECONNECT_SETTLE_SECONDS:-3}"
+# Keyframe interval in SECONDS (YouTube recommends 2, maximum 4). Enforced by
+# time so it holds whatever frame rate the camera happens to deliver; -g alone
+# is frame-based and drifts with the camera (at 5 fps "-g 60" is a 12s GOP,
+# which YouTube flags and which delays going live).
+KEYFRAME_SECONDS="${KEYFRAME_SECONDS:-2}"
 
 # Day/night source: "sun" follows real sunrise/sunset for WEATHER_LAT/LON,
 # "clock" keeps the fixed DAY_START_HOUR/DAY_END_HOUR schedule.
@@ -161,6 +170,87 @@ rm -f "$RESTART_HOLD_FILE"
 # Clear a stale PID file from a previous run: after a reboot the recorded PID
 # may belong to an unrelated process that the audio API/watchdog would signal.
 rm -f "$WORKDIR/youtube_restreamer.pid"
+
+# --- OPERATOR NUDGE ---
+# Touched by the WebUI ("Start"/"Retry now" while the encoder is between
+# attempts). Any backoff sleep in the supervisor ends as soon as it appears,
+# and the failure counters are reset, so the operator never has to sit out a
+# two-minute wait they have already fixed the cause of.
+RETRY_NOW_FILE="$WORKDIR/retry_now"
+rm -f "$RETRY_NOW_FILE"
+
+# --- SUPERVISOR STATE ---
+# What the supervisor is doing right now, for the WebUI: "starting",
+# "running", "retry_wait" (with the next attempt time and the last FFmpeg
+# error), "stopped" or "fallback". Without this the dashboard could only say
+# "STARTING..." for anything that was not running.
+SUPERVISOR_STATE_FILE="$WORKDIR/supervisor_state.json"
+CURRENT_MODE="normal"
+write_supervisor_state() {
+    local phase="$1" attempt="${2:-0}" next="${3:-0}" reason="$4" esc
+    case "$attempt" in (*[!0-9]*|"") attempt=0;; esac
+    case "$next" in (*[!0-9]*|"") next=0;; esac
+    esc=${reason//\\/\\\\}
+    esc=${esc//\"/\\\"}
+    esc=${esc//[$'\001'-$'\037']/ }
+    printf '{"phase":"%s","attempt":%s,"next_retry_at":%s,"reason":"%s","mode":"%s","updated":%s}\n' \
+        "$phase" "$attempt" "$next" "$esc" "$CURRENT_MODE" "$(date +%s)" > "$SUPERVISOR_STATE_FILE.tmp" 2>/dev/null \
+        && mv -f "$SUPERVISOR_STATE_FILE.tmp" "$SUPERVISOR_STATE_FILE" 2>/dev/null
+}
+# The most recent non-empty FFmpeg stderr line (already key-scrubbed), so the
+# WebUI can show WHY the last attempt failed next to the retry countdown.
+last_ffmpeg_error() {
+    tail -n 30 "$FFMPEG_LOG" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-220
+}
+
+# Sleep up to $1 seconds, returning 1 early when the operator stops the
+# broadcast or asks for a retry. Every backoff in the supervisor uses this.
+wait_or_nudge() {
+    local end=$(( $(date +%s) + ${1:-0} ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        if is_paused; then return 1; fi
+        if [ -f "$RETRY_NOW_FILE" ]; then
+            rm -f "$RETRY_NOW_FILE"
+            log "[Control] Retry requested by operator - skipping the remaining wait."
+            return 1
+        fi
+        sleep 1
+    done
+    return 0
+}
+
+# Stop an encoder the polite way: SIGTERM lets FFmpeg send the RTMP
+# unpublish so the ingest closes the session cleanly, SIGKILL only if it
+# does not go within $2 seconds. A SIGKILLed encoder leaves the session
+# dangling on the ingest, and the next connection with the same key then
+# collides with it.
+stop_encoder() {
+    local pid="$1" grace="${2:-5}" i=0
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+    kill "$pid" 2>/dev/null
+    while [ "$i" -lt "$grace" ]; do
+        kill -0 "$pid" 2>/dev/null || return 0
+        sleep 1; i=$((i+1))
+    done
+    kill -9 "$pid" 2>/dev/null
+    sleep 1
+    return 0
+}
+
+# Give the ingest a moment to drop the previous session before the next
+# encoder publishes with the same key (see RECONNECT_SETTLE_SECONDS).
+LAST_ENCODER_EXIT=""
+note_encoder_exit() { LAST_ENCODER_EXIT=$(date +%s); }
+settle_before_reconnect() {
+    local since
+    [ -n "$LAST_ENCODER_EXIT" ] || return 0
+    since=$(( $(date +%s) - LAST_ENCODER_EXIT ))
+    if [ "$since" -lt "$RECONNECT_SETTLE_SECONDS" ]; then
+        sleep $((RECONNECT_SETTLE_SECONDS - since))
+    fi
+}
+# A state file left by the previous run must not describe this one
+write_supervisor_state "starting" 0 0 "Container booting"
 
 # --- EVENT TIMELINE ---
 # One JSON line per significant transition, read back by the Admin WebUI.
@@ -764,6 +854,15 @@ build_filter_chain() {
 }
 build_filter_chain
 
+# A keyframe every KEYFRAME_SECONDS regardless of camera frame rate (YouTube
+# wants 2s). Empty when disabled with KEYFRAME_SECONDS=0. Kept as an array:
+# the expression contains '*' and must never go through pathname expansion.
+KEYFRAME_ARGS=()
+case "$KEYFRAME_SECONDS" in
+    (""|0|*[!0-9]*) ;;
+    (*) KEYFRAME_ARGS=(-force_key_frames "expr:gte(t,n_forced*${KEYFRAME_SECONDS})") ;;
+esac
+
 if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
     log "--- Direct YouTube Mode: Single FFmpeg pipeline ---"
 
@@ -786,12 +885,12 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         # NOTE: stdout stays redirected to stderr so $(...) PID capture stays clean;
         # stderr is tee'd into $FFMPEG_LOG for the Admin WebUI log viewer.
         if [ "$audio_mode" = "unmuted" ]; then
-            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         elif [ "$audio_mode" = "music" ]; then
             # Music mode: stream from playlist, loop infinitely with -stream_loop -1
-            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         else
-            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         fi
         echo $!
     }
@@ -824,7 +923,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
             -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
             -filter_complex "$final_filters" \
             -map "[vfinal]" -map $((INPUT_COUNT)):a \
-            $video_codec -c:a aac -b:a 128k \
+            $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k \
             $FFMPEG_PROGRESS_ARG \
             $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         echo $!
@@ -843,14 +942,14 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         if is_paused; then
             if [ -n "$FFMPEG_PID" ] && kill -0 $FFMPEG_PID 2>/dev/null; then
                 log "[Control] Broadcast stopped by operator - terminating FFmpeg (PID $FFMPEG_PID)"
-                kill $FFMPEG_PID 2>/dev/null
-                for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 $FFMPEG_PID 2>/dev/null || break; sleep 1; done
-                kill -9 $FFMPEG_PID 2>/dev/null
+                stop_encoder "$FFMPEG_PID" 10
+                note_encoder_exit
             fi
             if [ "$PAUSE_ANNOUNCED" != "1" ]; then
                 log "[Control] Broadcast is STOPPED. Press Start in the Admin WebUI to resume."
                 record_event "operator_stop" "warn" "Broadcast stopped by operator"
                 echo "stopped" > "$STREAM_MODE_FILE"
+                write_supervisor_state "stopped" 0 0 "Stopped by operator"
                 PAUSE_ANNOUNCED=1
             fi
             FFMPEG_PID=""
@@ -863,13 +962,19 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
             PAUSE_ANNOUNCED=0
             CURRENT_MODE="normal"
             echo "normal" > "$STREAM_MODE_FILE"
-            rm -f "$RESTART_HOLD_FILE"
+            rm -f "$RESTART_HOLD_FILE" "$RETRY_NOW_FILE"
+            # A deliberate Start is a clean slate: no inherited backoff
+            STARTUP_FAIL_COUNT=0
+            OUTPUT_FAIL_COUNT=0
         fi
 
         if [ -z "$FFMPEG_PID" ] || ! kill -0 $FFMPEG_PID 2>/dev/null; then
             if [ "$CURRENT_MODE" = "normal" ]; then
                 honor_restart_hold
                 trim_ffmpeg_log
+                rm -f "$RETRY_NOW_FILE"
+                settle_before_reconnect
+                write_supervisor_state "starting" "${STARTUP_FAIL_COUNT:-0}" 0 "Launching the encoder"
                 RETRY_COUNT=0
                 while [ $RETRY_COUNT -lt 3 ]; do
                     AUDIO_MODE=$(cat "/config/audio_mode" 2>/dev/null || echo "muted")
@@ -885,8 +990,10 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     FFMPEG_START_TIME=$(date +%s)
                     sleep 2
                     if kill -0 $FFMPEG_PID 2>/dev/null; then break; fi
+                    note_encoder_exit
                     log "Startup attempt $((RETRY_COUNT+1)) failed. Retrying in 2s..."
                     RETRY_COUNT=$((RETRY_COUNT+1))
+                    [ $RETRY_COUNT -lt 3 ] && settle_before_reconnect
                 done
                 if ! kill -0 $FFMPEG_PID 2>/dev/null; then
                     # Diagnose WHICH leg failed before deciding what to do. The
@@ -916,8 +1023,12 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                         [ $BACKOFF -gt 120 ] && BACKOFF=120
                         log "Staying in normal mode (BRB would hit the same output). Retry #$STARTUP_FAIL_COUNT in ${BACKOFF}s..."
                         record_event "encoder_fail" "error" "Publishing failed (attempt $STARTUP_FAIL_COUNT) - ingest reachable but refused; retrying in ${BACKOFF}s"
+                        write_supervisor_state "retry_wait" "$STARTUP_FAIL_COUNT" "$(( $(date +%s) + BACKOFF ))" "$(last_ffmpeg_error)"
                         FFMPEG_PID=""
-                        sleep $BACKOFF
+                        # Ends early on Stop or "Retry now"; a nudge also
+                        # forgets the failure streak, the operator has
+                        # presumably fixed something.
+                        wait_or_nudge $BACKOFF || STARTUP_FAIL_COUNT=0
                         continue
                     fi
 
@@ -930,8 +1041,9 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                         FFMPEG_START_TIME=$(date +%s)
                     else
                         log "Startup failed and fallback is disabled. Retrying in 10s..."
+                        write_supervisor_state "retry_wait" "$STARTUP_FAIL_COUNT" "$(( $(date +%s) + 10 ))" "$(last_ffmpeg_error)"
                         FFMPEG_PID=""
-                        sleep 10
+                        wait_or_nudge 10 || STARTUP_FAIL_COUNT=0
                         continue
                     fi
                 fi
@@ -939,10 +1051,13 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 echo $FFMPEG_PID > "/config/youtube_restreamer.pid"
                 log "FFmpeg started (PID: $FFMPEG_PID)"
                 record_event "encoder_start" "success" "Encoder started (PID $FFMPEG_PID, audio $AUDIO_MODE)"
+                write_supervisor_state "$([ "$CURRENT_MODE" = "fallback" ] && echo fallback || echo running)" 0 0 ""
             else
+                settle_before_reconnect
                 FFMPEG_PID=$(run_fallback_ffmpeg)
                 FFMPEG_START_TIME=$(date +%s)
                 echo $FFMPEG_PID > "/config/youtube_restreamer.pid"
+                write_supervisor_state "fallback" 0 0 "Camera unreachable - BRB screen on air"
             fi
         fi
 
@@ -966,7 +1081,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     if [ $FROZEN_COUNT -ge 12 ]; then
                         log "[ERROR] FFmpeg FROZEN (no progress writes for 12s after ${FFMPEG_UPTIME}s uptime). Killing..."
                         record_event "encoder_fail" "error" "Encoder frozen (no progress for 12s) - restarting"
-                        kill -9 $FFMPEG_PID 2>/dev/null
+                        stop_encoder "$FFMPEG_PID" 3
                         break
                     fi
                 else
@@ -982,7 +1097,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     if [ $VIDEO_FROZEN_COUNT -ge 30 ]; then
                         log "[ERROR] Video FROZEN at frame $CURRENT_FRAME for 30s (audio still flowing). Killing..."
                         record_event "encoder_fail" "error" "Video frozen at frame $CURRENT_FRAME while audio kept flowing - restarting"
-                        kill -9 $FFMPEG_PID 2>/dev/null
+                        stop_encoder "$FFMPEG_PID" 3
                         break
                     fi
                 else
@@ -1011,14 +1126,10 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 if [ "$NEW_AUDIO" != "$AUDIO_MODE" ]; then
                     log "Audio Change"
                     record_event "audio" "info" "Audio mode changed: $AUDIO_MODE -> $NEW_AUDIO"
-                    kill $FFMPEG_PID 2>/dev/null
                     # Confirm the old encoder is dead before respawning - two
                     # encoders on the same stream key glitch the YouTube ingest
-                    for _ in 1 2 3 4 5 6 7 8 9 10; do
-                        kill -0 $FFMPEG_PID 2>/dev/null || break
-                        sleep 1
-                    done
-                    if kill -0 $FFMPEG_PID 2>/dev/null; then kill -9 $FFMPEG_PID 2>/dev/null; sleep 1; fi
+                    stop_encoder "$FFMPEG_PID" 10
+                    note_encoder_exit
                     FFMPEG_PID=""
                     break
                 fi
@@ -1030,7 +1141,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                    if ! check_rtsp_basic; then
                        log "[Fallback] RTSP Ping Failed - Killing PID $FFMPEG_PID..."
                        record_event "camera_down" "error" "Camera stopped responding - switching to BRB screen"
-                       kill -9 $FFMPEG_PID 2>/dev/null
+                       stop_encoder "$FFMPEG_PID" 3
                        break
                    fi
                 fi
@@ -1038,7 +1149,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                    if check_rtsp_basic; then
                        log "[Fallback] RTSP Recovered! Killing BRB Stream (PID $FFMPEG_PID) to switch..."
                        record_event "camera_up" "success" "Camera came back - leaving BRB screen"
-                       kill -9 $FFMPEG_PID 2>/dev/null
+                       stop_encoder "$FFMPEG_PID" 5
                        break
                    fi
                 fi
@@ -1055,6 +1166,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         # FFmpeg Died/Killed Logic
         if [ -n "$FFMPEG_PID" ] && ! kill -0 $FFMPEG_PID 2>/dev/null; then
             wait $FFMPEG_PID 2>/dev/null; EXIT_CODE=$?
+            note_encoder_exit
             # ffmpeg is spawned inside a command substitution subshell, so it is
             # not a job of this shell and wait reports 127 - don't log it as a
             # meaningful exit code.
@@ -1063,6 +1175,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 # Intentional restart (watchdog or WebUI/API) - skip the BRB
                 # detour and respawn in normal mode; honor_restart_hold paces it.
                 log "FFmpeg stopped for a managed restart (Code $EXIT_CODE). Respawning..."
+                write_supervisor_state "retry_wait" 0 "$(cat "$RESTART_HOLD_FILE" 2>/dev/null || echo 0)" "Managed restart"
             elif [ "$CURRENT_MODE" = "normal" ] && [ "$FALLBACK_ENABLED" = "true" ]; then
                 if check_rtsp_basic; then
                     # Camera is fine - the failure is output-side (YouTube
@@ -1073,8 +1186,12 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     if [ $(( $(date +%s) - ${FFMPEG_START_TIME:-0} )) -ge 60 ]; then OUTPUT_FAIL_COUNT=0; fi
                     OUTPUT_FAIL_COUNT=$(( ${OUTPUT_FAIL_COUNT:-0} + 1 ))
                     RETRY_DELAY=$((OUTPUT_FAIL_COUNT * 5)); [ $RETRY_DELAY -gt 60 ] && RETRY_DELAY=60
+                    LAST_ERR=$(last_ffmpeg_error)
                     log "[Fallback] Stream died (Code $EXIT_CODE) but camera is reachable - output-side failure. Retrying normal mode in ${RETRY_DELAY}s..."
-                    sleep $RETRY_DELAY
+                    [ -n "$LAST_ERR" ] && log "[Fallback] Last FFmpeg output: $LAST_ERR"
+                    record_event "encoder_retry" "warn" "Encoder exited after $(( $(date +%s) - ${FFMPEG_START_TIME:-0} ))s with the camera reachable (attempt $OUTPUT_FAIL_COUNT); retrying in ${RETRY_DELAY}s${LAST_ERR:+ - $LAST_ERR}"
+                    write_supervisor_state "retry_wait" "$OUTPUT_FAIL_COUNT" "$(( $(date +%s) + RETRY_DELAY ))" "$LAST_ERR"
+                    wait_or_nudge $RETRY_DELAY || OUTPUT_FAIL_COUNT=0
                 else
                     log "[Fallback] Stream died (Code $EXIT_CODE). Switching..."
                     record_event "fallback_enter" "warn" "Encoder died and camera is unreachable - BRB screen live"
@@ -1140,17 +1257,17 @@ else
                 rm -f "$FFMPEG_PROGRESS_FILE"; touch "$FFMPEG_PROGRESS_FILE"
                 if [ "$AUDIO_MODE" = "unmuted" ]; then
                     ffmpeg -hide_banner -loglevel warning $YT_HW_INIT -rtsp_transport tcp -i "$LOCAL_URL" \
-                        -vf "$YT_FILTERS" -map 0:v:0 -map 0:a:0? $YT_CODEC -c:a aac -b:a 128k -ac 2 \
+                        -vf "$YT_FILTERS" -map 0:v:0 -map 0:a:0? $YT_CODEC "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 \
                         $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
                 elif [ "$AUDIO_MODE" = "music" ]; then
                     ffmpeg -hide_banner -loglevel warning $YT_HW_INIT -rtsp_transport tcp -i "$LOCAL_URL" \
                         -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" \
-                        -vf "$YT_FILTERS" -map 0:v:0 -map 1:a $YT_CODEC -c:a aac -b:a 128k -ac 2 \
+                        -vf "$YT_FILTERS" -map 0:v:0 -map 1:a $YT_CODEC "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 \
                         $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
                 else
                     ffmpeg -hide_banner -loglevel warning $YT_HW_INIT -rtsp_transport tcp -i "$LOCAL_URL" \
                         -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
-                        -vf "$YT_FILTERS" -map 0:v:0 -map 1:a:0 $YT_CODEC -c:a aac -b:a 128k \
+                        -vf "$YT_FILTERS" -map 0:v:0 -map 1:a:0 $YT_CODEC "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k \
                         $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
                 fi
                 YT_PID=$!

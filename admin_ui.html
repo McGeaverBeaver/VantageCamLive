@@ -310,6 +310,7 @@
   .banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 8px;
             border: 1px solid var(--red); background: rgba(248,81,73,.10); margin-bottom: 16px; }
   .banner.warn { border-color: var(--orange); background: rgba(210,153,34,.10); }
+  .banner.info { border-color: var(--accent); background: rgba(88,166,255,.08); }
   .banner .bico { font-size: 16px; line-height: 1.2; }
   .banner b { display: block; margin-bottom: 3px; }
   .banner p { font-size: 12.5px; color: var(--muted); }
@@ -944,11 +945,18 @@ function renderStatus(s) {
   renderBuses({ images: false });   // keep labels/captions/banner in step with status
 
   const pillStream = $("pillStream");
+  const sv = st.supervisor || {};
+  const hold = st.restart_hold_seconds || 0;
+  const retryIn = hold > 0 ? hold : (sv.phase === "retry_wait" ? (sv.next_retry_in || 0) : 0);
   if (st.paused) {
     pillStream.textContent = "STOPPED"; pillStream.className = "pill warn";
   } else if (st.broadcasting) {
     pillStream.textContent = st.youtube_configured ? "BROADCASTING" : "ENCODING";
     pillStream.className = "pill live";
+  } else if (retryIn > 0) {
+    pillStream.textContent = "RETRY IN " + retryIn + "s"; pillStream.className = "pill warn";
+  } else if (sv.phase === "starting") {
+    pillStream.textContent = "STARTING"; pillStream.className = "pill warn";
   } else { pillStream.textContent = "NOT RUNNING"; pillStream.className = "pill err"; }
   const pillMode = $("pillMode");
   pillMode.textContent = st.mode === "fallback" ? "BRB SCREEN" : String(st.mode).toUpperCase();
@@ -960,7 +968,8 @@ function renderStatus(s) {
 
   // Actionable banner when the encoder is down but the camera is fine
   const zone = $("alertZone");
-  const hold = st.restart_hold_seconds || 0;
+  const ingest = (s.youtube && s.youtube.ingest) || null;
+  const wdState = (wd && wd.state) || {};
   if (st.paused) {
     zone.innerHTML = `<div class="banner warn"><span class="bico">&#9209;</span><div>
       <b>Broadcast is stopped.</b>
@@ -979,6 +988,26 @@ function renderStatus(s) {
       catch (e) { toast(e.message, true); }
     });
     document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+  } else if (!st.broadcasting && sv.phase === "retry_wait") {
+    const n = sv.next_retry_in || 0;
+    zone.innerHTML = `<div class="banner warn"><span class="bico">&#9203;</span><div>
+      <b>Encoder attempt ${sv.attempt || "?"} failed — retrying ${n > 0 ? "in " + n + "s" : "now"}.</b>
+      <p>${sv.reason ? "Last FFmpeg output: <code>" + esc(sv.reason) + "</code><br>" : ""}
+         The supervisor backs off a little longer after each failed attempt. If you have fixed the
+         cause (stream key, network, YouTube Studio) press <b>Retry Now</b> instead of waiting.</p>
+      <button id="btnRetryNow" class="primary" style="margin-top:8px">&#9654; Retry Now</button>
+    </div></div>`;
+    $("btnRetryNow").addEventListener("click", async () => {
+      try { toast((await api("/api/stream/retry-now", { method: "POST" })).message); }
+      catch (e) { toast(e.message, true); }
+    });
+    document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+  } else if (!st.broadcasting && sv.phase === "starting") {
+    zone.innerHTML = `<div class="banner info"><span class="bico">&#9654;</span><div>
+      <b>The encoder is starting.</b>
+      <p>FFmpeg is connecting to the camera and the ingest. YouTube then needs a few minutes to
+         create and auto-start the broadcast — <b>On YouTube</b> above updates when it has.</p></div></div>`;
+    document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
   } else if (!st.broadcasting && st.youtube_configured) {
     const camOk = cam.rtsp_status === "reachable";
     zone.innerHTML = `<div class="banner"><span class="bico">&#9888;</span><div>
@@ -987,6 +1016,21 @@ function renderStatus(s) {
         ? 'The camera is reachable, so the failure is on the publishing side. Run <b>Diagnostics &rarr; Test Ingest Connection</b> to find out whether it is the network path or the stream key.'
         : 'The camera is also unreachable — check the camera first.'}</p></div></div>`;
     document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+  } else if (st.broadcasting && wdState.standby === "broadcast_not_live") {
+    zone.innerHTML = `<div class="banner warn"><span class="bico">&#9888;</span><div>
+      <b>YouTube is receiving the stream, but no broadcast is live.</b>
+      <p>The encoder is publishing and YouTube reports the ingest as
+         <b>${esc((ingest && ingest.health) || "healthy")}</b>, so restarting it will not help — the watchdog is
+         standing by. In <b>YouTube Studio</b> make sure the stream key has a broadcast with
+         <b>auto-start</b> enabled, or press <b>Go Live</b> there.</p></div></div>`;
+    document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
+  } else if (st.broadcasting && ingest && ingest.health === "noData" && st.uptime_seconds > 90) {
+    zone.innerHTML = `<div class="banner"><span class="bico">&#9888;</span><div>
+      <b>YouTube reports no data arriving on this stream key.</b>
+      <p>The encoder has been running for ${fmtUptime(st.uptime_seconds)} but YouTube is not receiving
+         it. Usual causes: a rotated stream key, another encoder using the same key, or an outbound
+         network problem. Run <b>Diagnostics &rarr; Test Ingest Connection</b>.</p></div></div>`;
+    document.querySelector('[data-view="diagnostics"]').classList.add("alert");
   } else {
     zone.innerHTML = ""; document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
   }
@@ -994,11 +1038,17 @@ function renderStatus(s) {
   // Broadcast control state
   const paused = !!st.paused;
   $("btnStreamStart").disabled = !paused && st.broadcasting;
+  // Between attempts, Start means "retry now" - say so on the button
+  $("btnStreamStart").innerHTML = (!paused && !st.broadcasting && retryIn > 0)
+      ? "&#9654; Retry Now" : "&#9654; Start Broadcast";
   $("btnStreamStop").disabled = paused;
   $("btnStreamRestart").disabled = paused || !st.broadcasting;
   const pb = $("pillBroadcast");
-  pb.textContent = paused ? "STOPPED" : (st.broadcasting ? "ON AIR" : "STARTING…");
-  pb.className = "pill " + (paused ? "warn" : (st.broadcasting ? "live" : "err"));
+  if (paused) { pb.textContent = "STOPPED"; pb.className = "pill warn"; }
+  else if (st.broadcasting) { pb.textContent = "ON AIR"; pb.className = "pill live"; }
+  else if (retryIn > 0) { pb.textContent = "RETRY IN " + retryIn + "s"; pb.className = "pill warn"; }
+  else if (sv.phase === "starting") { pb.textContent = "STARTING…"; pb.className = "pill warn"; }
+  else { pb.textContent = "NOT RUNNING"; pb.className = "pill err"; }
   renderYouTube(s.youtube, st);
 
   const p = st.progress || {};
@@ -1026,8 +1076,23 @@ function renderStatus(s) {
   document.querySelectorAll("[data-audio]").forEach(b => b.classList.toggle("active", b.dataset.audio === aud.mode));
 
   const ws = wd.state || {};
+  const standbyText = {
+    broadcast_not_live: "standing by — YouTube receives the stream but no broadcast is live",
+    restarts_not_helping: "standing by — restarts were not helping; encoder is healthy",
+  };
+  let wdVerdict;
+  if (!wd.enabled) wdVerdict = "—";
+  else if (ws.standby) wdVerdict = `<span class="bad">${esc(standbyText[ws.standby] || ws.standby)}</span>`;
+  else if (ws.last_status === "live") wdVerdict = '<span class="ok">stream live</span>';
+  else if (ws.last_status === "offline") wdVerdict = `<span class="bad">offline${ws.offline_for ? " for " + fmtUptime(ws.offline_for) : ""}</span>`;
+  else if (ws.last_status === "stopped") wdVerdict = "standing down (stopped by you)";
+  else if (ws.last_status === "error") wdVerdict = '<span class="bad">status check failing</span>';
+  else wdVerdict = "waiting for first check";
   $("tblWatchdog").innerHTML = kv([
     ["Watchdog", wd.enabled ? '<span class="ok">enabled</span>' : "disabled"],
+    ["Verdict", wdVerdict],
+    ["YouTube ingest", ws.ingest_health ? esc(ws.ingest_health) : "—"],
+    ["Failed recoveries", ws.failed_recoveries != null ? ws.failed_recoveries : "—"],
     ["Total restarts", ws.total_restarts != null ? ws.total_restarts : "—"],
     ["Backoff attempt", ws.attempt != null ? ws.attempt : "—"],
     ["Last healthy", ws.last_healthy ? esc(String(ws.last_healthy).replace("T"," ").slice(0,19)) : "—"],
@@ -1141,7 +1206,14 @@ function renderYouTubeOutput(yt) {
   }
   const b = yt.broadcast;
   if (!b) {
-    ph().textContent = yt.note || "No active or upcoming broadcast on this channel.";
+    const ing = yt.ingest;
+    let extra = "";
+    if (ing && (ing.health === "good" || ing.health === "ok" || ing.health === "bad"))
+      extra = '<br><span class="bad">YouTube is receiving the stream (ingest ' + esc(ing.health) +
+              ') but has not started a broadcast — check auto-start / Go Live in YouTube Studio.</span>';
+    else if (ing && ing.health === "noData")
+      extra = '<br><span class="muted">YouTube reports no data on this stream key.</span>';
+    ph().innerHTML = esc(yt.note || "No active or upcoming broadcast on this channel.") + extra;
     btn.disabled = true; stats.textContent = ""; return;
   }
   btn.disabled = false;
@@ -1174,6 +1246,26 @@ $("btnYtLoad").addEventListener("click", () => {
   ytLoadedId = b.id;
 });
 
+// YouTube's own verdict on whether it is receiving our stream key. This is
+// independent of whether a broadcast is live, which is exactly what makes it
+// useful: "receiving + no broadcast" and "not receiving" need different fixes.
+function ytIngestLine(yt, st) {
+  const ing = yt && yt.ingest;
+  if (!ing) {
+    return (yt && yt.ingest_note)
+      ? `<div class="muted" style="margin-top:8px;font-size:12px">Ingest: ${esc(yt.ingest_note)}</div>` : "";
+  }
+  const h = ing.health || (ing.stream_status === "active" ? "active" : ing.stream_status || "unknown");
+  const good = h === "good" || h === "ok";
+  const cls = good ? "ok" : (h === "bad" ? "" : "bad");
+  const words = { good: "receiving, healthy", ok: "receiving", bad: "receiving with problems",
+                  noData: "no data arriving" }[h] || h;
+  const why = (ing.reasons && ing.reasons.length) ? ` <span class="muted">(${esc(ing.reasons.join("; "))})</span>` : "";
+  const hint = (h === "noData" && st && st.broadcasting && st.uptime_seconds > 90)
+    ? ' <span class="muted">— encoder is running: check the stream key</span>' : "";
+  return `<div style="margin-top:8px;font-size:12px">YouTube ingest: <span class="${cls}">${esc(words)}</span>${why}${hint}</div>`;
+}
+
 function renderYouTube(yt, st) {
   const box = $("youtubeBox"), row = $("privacyRow");
   if (!yt || !yt.configured) {
@@ -1185,8 +1277,9 @@ function renderYouTube(yt, st) {
     row.style.display = "none"; return;
   }
   const b = yt.broadcast;
+  const ingestLine = ytIngestLine(yt, st);
   if (!b) {
-    box.innerHTML = `<span class="muted">${esc(yt.note || "No active broadcast.")}</span>`;
+    box.innerHTML = `<span class="muted">${esc(yt.note || "No active broadcast.")}</span>` + ingestLine;
     row.style.display = "none"; return;
   }
   const live = b.state === "active";
@@ -1195,7 +1288,7 @@ function renderYouTube(yt, st) {
     `<div><span class="pill ${live ? "live" : "warn"}">${live ? "LIVE ON YOUTUBE" : "UPCOMING"}</span> ` +
     `<a href="${esc(b.watch_url)}" target="_blank" rel="noopener">open on YouTube &#8599;</a></div>` +
     (b.viewers != null ? `<div style="margin-top:8px"><span class="yt-viewers">${b.viewers}</span>
-       <span class="muted"> watching now</span></div>` : "");
+       <span class="muted"> watching now</span></div>` : "") + ingestLine;
   row.style.display = "flex";
   document.querySelectorAll("#privacySeg button").forEach(x =>
     x.classList.toggle("on", x.dataset.privacy === b.privacy));

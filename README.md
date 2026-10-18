@@ -91,6 +91,49 @@ Transform a standard security camera feed into a professional broadcast without 
 
 ---
 
+## 🚀 What's New in v2.15.0
+
+### 🔁 Broadcast start/stop reliability
+
+This release is about one symptom: *the encoder is up, YouTube says nothing is live, and the
+only cure was Stop → wait → Start.* The causes were in the recovery logic, not on YouTube.
+
+- **The watchdog now judges with YouTube's own ingest health**, not only "is a broadcast
+  active". It asks the Data API whether YouTube is *receiving* our stream key
+  (`liveStreams.status.healthStatus`). If YouTube is receiving the data but has not put a
+  broadcast live, restarting the encoder cannot fix it — so the watchdog **stands by, tells you
+  why** (dashboard banner, timeline, Discord) and points you at auto-start / Go Live in Studio,
+  instead of killing a healthy encoder every 15 minutes forever.
+- **Every fresh encoder gets the full startup grace** (`WATCHDOG_STARTUP_DELAY`, 180 s) before
+  "offline" counts against it — not just the one at container boot. Previously a restart ordered
+  by you or by the supervisor could be judged after a single 30 s poll and killed again before
+  YouTube had a chance to start the broadcast.
+- **Offline has to persist** (`WATCHDOG_OFFLINE_GRACE`, 120 s) before a recovery starts, and a
+  failed recovery no longer rolls straight into the next one. After `WATCHDOG_MAX_RECOVERIES`
+  (3) futile restarts in a row the watchdog stops restarting an encoder that is locally healthy.
+- **Verification window raised to 300 s** (was 120 s — shorter than YouTube's own start-up time).
+- **Stop and Start work immediately.** Every wait in the watchdog (backoff up to 15 min,
+  verification, camera wait) and in the supervisor (startup and output backoff) ends the moment
+  you press Stop; pressing Start (or **Retry Now**) between attempts cancels the backoff instead
+  of making you wait it out — or Stop first.
+- **No more `kill -9` reconnects.** Freeze detection, camera-loss and BRB switches now stop FFmpeg
+  with SIGTERM first, so it sends the RTMP unpublish and YouTube closes the session cleanly, and
+  the next connection waits `RECONNECT_SETTLE_SECONDS` (3 s) so it does not collide with the old
+  session on the ingest.
+- **Keyframes every 2 seconds by time** (`KEYFRAME_SECONDS`), the YouTube recommendation, whatever
+  frame rate the camera delivers. `-g 60` alone is frame-based: at 5 fps that was a 12 s GOP,
+  which YouTube flags and which delays going live.
+- **The dashboard says what is really happening.** "STARTING…" is gone as a catch-all: the
+  Broadcast Control pill and banner now show *starting*, *retry #N in 40 s* with the last FFmpeg
+  error line, *stopped*, or *not running*; the YouTube box shows the ingest health; the Watchdog
+  card shows its verdict and whether it is standing by.
+- **One quota budget.** The watchdog no longer needs the external `youtube_status.php` when the
+  YouTube API credentials are set: it polls the API directly through a snapshot cache shared with
+  the dashboard (`YOUTUBE_POLL_SECONDS`, 45 s). The PHP endpoint remains the fallback for installs
+  without credentials.
+
+---
+
 ## 🚀 What's New in v2.14.0
 
 ### 🏠 Home Assistant: presence-aware broadcasting
@@ -430,7 +473,9 @@ Open `http://<host>:9999/` and log in with `ADMIN_USER` / `ADMIN_PASS`.
 - **Visibility** — flip the live broadcast between Public / Unlisted / Private (needs the
   YouTube API credentials).
 - **Restart** — bounce the encoder without touching the broadcast.
-- **Retry now** — cancel a pending watchdog backoff instead of waiting out the delay.
+- **Retry now** — cancel a pending backoff (the watchdog's hold *and* the supervisor's own
+  startup/output backoff) instead of waiting out the delay. Pressing **Start** while the encoder
+  is between attempts does the same thing.
 - Live **viewer count** and broadcast title, polled slowly to respect the API quota.
 
 ### Reading the Broadcast page
@@ -867,32 +912,58 @@ The watchdog monitors your stream and automatically recovers from failures.
 
 ### How It Works
 
-1. **Waits** for startup delay (default 180s) to let YouTube recognize the stream
-2. **Detects** failure by polling your `youtube_status.php` endpoint
-3. **Checks** RTSP source health before attempting restart (prevents loops when camera is down)
-4. **Stops** FFmpeg gracefully (SIGINT → SIGTERM → SIGKILL)
-5. **Waits** with exponential backoff (10s → 20s → 40s... up to 15 min)
-6. **Restarts** via the existing start.sh loop
-7. **Verifies** stream is stable for 30+ seconds
-8. **Sets** broadcast to PUBLIC (if YouTube API configured)
-9. **Notifies** via Discord (if configured)
+1. **Gives every encoder start a grace period** (`WATCHDOG_STARTUP_DELAY`, 180 s) — boot, a
+   Start from the WebUI, a supervisor respawn. YouTube needs minutes to create and auto-start a
+   broadcast; nothing is judged before then.
+2. **Asks YouTube** (directly, through the Data API, when the credentials are set; otherwise via
+   your `youtube_status.php`) whether a broadcast is live **and whether the ingest is receiving
+   data** (`liveStreams.status.healthStatus`: good / ok / bad / noData).
+3. **Waits for the offline verdict to persist** (`WATCHDOG_OFFLINE_GRACE`, 120 s past the grace).
+4. **Decides what kind of failure it is:**
+   - YouTube **is receiving** the stream but no broadcast is live → restarting cannot help. The
+     watchdog **stands by** and says so (dashboard, timeline, Discord): check that the stream key
+     has a broadcast with **auto-start** enabled in YouTube Studio, or press **Go Live** there.
+   - YouTube reports **no data** (or health is unknown) → a real publishing failure, recover.
+   - `WATCHDOG_MAX_RECOVERIES` recoveries in a row did not help and the encoder is healthy
+     (running, frames advancing) → stand by rather than keep disconnecting viewers. The standby
+     lifts as soon as the stream goes live, the encoder itself stalls, or you press Stop/Start.
+5. **Checks** RTSP source health before attempting restart (prevents loops when camera is down)
+6. **Stops** FFmpeg gracefully (SIGINT → SIGTERM → SIGKILL)
+7. **Waits** with exponential backoff (10s → 20s → 40s... up to 15 min) — **Stop** in the WebUI
+   ends the wait immediately, and Start/Retry Now cancels it
+8. **Restarts** via the existing start.sh loop
+9. **Verifies** for up to `WATCHDOG_VERIFICATION_TIMEOUT` (300 s) that the stream is stable
+10. **Sets** broadcast to PUBLIC (if YouTube API configured)
+11. **Notifies** via Discord (if configured)
 
 ### Quick Setup
+
+With the YouTube API credentials (recommended — this is also what enables the ingest-health
+verdict and the dashboard's YouTube panel):
 
 ```yaml
 environment:
   - WATCHDOG_ENABLED=true
-  - WATCHDOG_STATUS_URL=https://yourdomain.com/youtube_status.php
-  - WATCHDOG_STARTUP_DELAY=180
+  - YOUTUBE_CLIENT_ID=...
+  - YOUTUBE_CLIENT_SECRET=...
+  - YOUTUBE_REFRESH_TOKEN=...
   - WATCHDOG_RTSP_CHECK=true
 ```
 
-Deploy the included `youtube_status.php` to your web server. It should return:
+Without them, deploy the included `youtube_status.php` to your web server and point the watchdog
+at it. It should return:
 ```json
 {"status": "live", "viewers": 123}
 // or
 {"status": "offline"}
 ```
+```yaml
+environment:
+  - WATCHDOG_ENABLED=true
+  - WATCHDOG_STATUS_URL=https://yourdomain.com/youtube_status.php
+```
+The PHP endpoint only knows whether a broadcast is active, so the "receiving but not live"
+standby is not available that way — the `WATCHDOG_MAX_RECOVERIES` cap still is.
 
 ### Watchdog vs Fallback Mode
 
@@ -1118,6 +1189,8 @@ compiled in. Anything not listed here is internal and not configurable.
 | `ADMIN_USER` | `cam_admin` | Username for the Admin WebUI and the internal RTSP auth |
 | `ADMIN_PASS` | `your_secure_password` | Password for both. **The WebUI refuses every request while this is unset or left at a shipped default** (`your_secure_password`, `change_me_please`). |
 | `YOUTUBE_KEY` | - | Stream key. Without it the container still runs (preview, overlays, weather) but publishes nothing. |
+| `KEYFRAME_SECONDS` | `2` | Keyframe interval in seconds, enforced by time regardless of camera frame rate (YouTube recommends 2, max 4). `0` disables and leaves only `-g 60`. |
+| `RECONNECT_SETTLE_SECONDS` | `3` | Pause between one encoder ending and the next publishing with the same key, so the ingest can drop the old session first. |
 
 ### User Permissions
 
@@ -1178,15 +1251,18 @@ no key there is no broadcast to watch.
 | Variable | Default | Description |
 |:---------|:--------|:------------|
 | `WATCHDOG_ENABLED` | `false` | Enable watchdog |
-| `WATCHDOG_STATUS_URL` | - | Status endpoint URL (see [YouTube API Setup](#-youtube-api-setup-guide)) |
-| `WATCHDOG_STARTUP_DELAY` | `180` | Wait before first check (seconds) |
+| `WATCHDOG_STATUS_URL` | - | Fallback status endpoint URL, used only when the YouTube API credentials are not set (see [YouTube API Setup](#-youtube-api-setup-guide)) |
+| `WATCHDOG_STARTUP_DELAY` | `180` | Grace given to **every** encoder start before "offline" counts (seconds) |
+| `WATCHDOG_OFFLINE_GRACE` | `120` | How long the stream must stay offline (past the grace) before a recovery starts |
+| `WATCHDOG_MAX_RECOVERIES` | `3` | Futile recoveries in a row after which a locally healthy encoder is left alone |
 | `WATCHDOG_CHECK_INTERVAL` | `30` | Check interval (seconds) |
 | `WATCHDOG_INITIAL_DELAY` | `10` | Initial backoff delay, doubling each failure |
 | `WATCHDOG_MAX_DELAY` | `900` | Backoff ceiling (15 min) |
 | `WATCHDOG_STABILITY_THRESHOLD` | `30` | Stable seconds required to reset the backoff |
-| `WATCHDOG_VERIFICATION_TIMEOUT` | `120` | Time to wait for YouTube to report "live" after a restart |
+| `WATCHDOG_VERIFICATION_TIMEOUT` | `300` | Time to wait for YouTube to report "live" after a restart |
 | `WATCHDOG_RTSP_CHECK` | `true` | Verify the camera is reachable before restarting |
 | `WATCHDOG_VERBOSE` | `true` | Detailed logging |
+| `YOUTUBE_POLL_SECONDS` | `45` | How often the dashboard and watchdog poll YouTube (one shared cache; 3 quota units per poll) |
 
 ### Discord Notifications
 
