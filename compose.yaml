@@ -181,6 +181,12 @@ services:
       # left alone (restarting it cannot fix a YouTube-side problem)
       # - WATCHDOG_MAX_RECOVERIES=3
 
+      # Cold restart (YouTube receiving the stream but no broadcast live):
+      # stop, wait for YouTube to report the stream inactive, start.
+      # - WATCHDOG_COLD_RESTART_MAX_GAP=180
+      # - WATCHDOG_COLD_RESTART_MARGIN=20
+      # - WATCHDOG_COLD_RESTART_INTERVAL=1800
+
       # Seconds to wait for YouTube to show "live" after restart
       - WATCHDOG_VERIFICATION_TIMEOUT=300
 

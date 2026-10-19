@@ -100,10 +100,16 @@ only cure was Stop → wait → Start.* The causes were in the recovery logic, n
 
 - **The watchdog now judges with YouTube's own ingest health**, not only "is a broadcast
   active". It asks the Data API whether YouTube is *receiving* our stream key
-  (`liveStreams.status.healthStatus`). If YouTube is receiving the data but has not put a
-  broadcast live, restarting the encoder cannot fix it — so the watchdog **stands by, tells you
-  why** (dashboard banner, timeline, Discord) and points you at auto-start / Go Live in Studio,
-  instead of killing a healthy encoder every 15 minutes forever.
+  (`liveStreams.status.healthStatus`).
+- **"Receiving but not live" is fixed the way you used to fix it by hand.** After a dropped
+  connection the encoder reconnects within seconds, YouTube re-attaches the data to the
+  broadcast that already ended, and auto-start never fires because it only triggers on an
+  inactive → active transition of the stream. The watchdog now does a **cold restart**: stop the
+  encoder, poll YouTube until it reports the stream inactive (`WATCHDOG_COLD_RESTART_MAX_GAP`),
+  wait a margin, start. If even that does not bring a broadcast up it **stands by, tells you why**
+  (dashboard banner, timeline, Discord), points you at auto-start / Go Live in Studio, and retries
+  the cold restart every `WATCHDOG_COLD_RESTART_INTERVAL` — instead of killing a healthy encoder
+  every 15 minutes forever.
 - **Every fresh encoder gets the full startup grace** (`WATCHDOG_STARTUP_DELAY`, 180 s) before
   "offline" counts against it — not just the one at container boot. Previously a restart ordered
   by you or by the supervisor could be judged after a single 30 s poll and killed again before
@@ -920,9 +926,13 @@ The watchdog monitors your stream and automatically recovers from failures.
    data** (`liveStreams.status.healthStatus`: good / ok / bad / noData).
 3. **Waits for the offline verdict to persist** (`WATCHDOG_OFFLINE_GRACE`, 120 s past the grace).
 4. **Decides what kind of failure it is:**
-   - YouTube **is receiving** the stream but no broadcast is live → restarting cannot help. The
-     watchdog **stands by** and says so (dashboard, timeline, Discord): check that the stream key
-     has a broadcast with **auto-start** enabled in YouTube Studio, or press **Go Live** there.
+   - YouTube **is receiving** the stream but no broadcast is live → the encoder reconnected before
+     YouTube saw the stream end, so auto-start never fired. The watchdog does a **cold restart**:
+     stop, wait until YouTube reports the stream inactive (up to `WATCHDOG_COLD_RESTART_MAX_GAP`),
+     wait `WATCHDOG_COLD_RESTART_MARGIN` more, start. If that does not bring a broadcast up it
+     **stands by** and says so (dashboard, timeline, Discord): check that the stream key has a
+     broadcast with **auto-start** enabled in YouTube Studio, or press **Go Live** there. Another
+     cold restart is tried every `WATCHDOG_COLD_RESTART_INTERVAL` while the condition lasts.
    - YouTube reports **no data** (or health is unknown) → a real publishing failure, recover.
    - `WATCHDOG_MAX_RECOVERIES` recoveries in a row did not help and the encoder is healthy
      (running, frames advancing) → stand by rather than keep disconnecting viewers. The standby
@@ -1255,6 +1265,9 @@ no key there is no broadcast to watch.
 | `WATCHDOG_STARTUP_DELAY` | `180` | Grace given to **every** encoder start before "offline" counts (seconds) |
 | `WATCHDOG_OFFLINE_GRACE` | `120` | How long the stream must stay offline (past the grace) before a recovery starts |
 | `WATCHDOG_MAX_RECOVERIES` | `3` | Futile recoveries in a row after which a locally healthy encoder is left alone |
+| `WATCHDOG_COLD_RESTART_MAX_GAP` | `180` | Cold restart: longest wait for YouTube to report the stream inactive before relaunching anyway |
+| `WATCHDOG_COLD_RESTART_MARGIN` | `20` | Cold restart: extra seconds after YouTube reports inactive, before relaunching |
+| `WATCHDOG_COLD_RESTART_INTERVAL` | `1800` | How often a cold restart is retried while YouTube receives the stream but nothing is live |
 | `WATCHDOG_CHECK_INTERVAL` | `30` | Check interval (seconds) |
 | `WATCHDOG_INITIAL_DELAY` | `10` | Initial backoff delay, doubling each failure |
 | `WATCHDOG_MAX_DELAY` | `900` | Backoff ceiling (15 min) |

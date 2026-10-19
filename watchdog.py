@@ -87,6 +87,17 @@ OFFLINE_GRACE = int(os.getenv("WATCHDOG_OFFLINE_GRACE", "120"))
 # YouTube side, and each restart gives viewers another disconnect.
 MAX_RECOVERIES = int(os.getenv("WATCHDOG_MAX_RECOVERIES", "3"))
 
+# Cold restart: YouTube auto-starts a broadcast only when it sees the stream
+# go INACTIVE and then ACTIVE again. After a dropped connection the encoder
+# reconnects within seconds, YouTube re-attaches the data to the broadcast
+# that already ended, and no new one is ever created ("receiving but not
+# live"). The remedy is what operators did by hand: stop, wait until YouTube
+# reports the stream inactive, start. These bound that wait and how often it
+# is retried while the condition persists.
+COLD_RESTART_MAX_GAP = int(os.getenv("WATCHDOG_COLD_RESTART_MAX_GAP", "180"))
+COLD_RESTART_MARGIN = int(os.getenv("WATCHDOG_COLD_RESTART_MARGIN", "20"))
+COLD_RESTART_INTERVAL = int(os.getenv("WATCHDOG_COLD_RESTART_INTERVAL", "1800"))
+
 # The stream key, to look up YouTube's ingest health for OUR stream
 YOUTUBE_KEY = os.getenv("YOUTUBE_KEY", "")
 
@@ -450,9 +461,21 @@ def alert_credential_error(error_type, details):
             'title': '[WARNING] YouTube Is Receiving The Stream But Nothing Is Live',
             'message': (
                 '**YouTube reports the ingest as healthy, yet no broadcast is live.**\n\n'
-                'Restarting the encoder cannot fix this, so the watchdog is standing by '
-                'instead of restarting. Check YouTube Studio: the stream key needs a '
+                'A cold restart (stop, wait for YouTube to see the stream end, start) did '
+                'not bring a broadcast up, so the watchdog is standing by and will try '
+                'another one later. Check YouTube Studio: the stream key needs a '
                 'broadcast bound to it with **auto-start enabled**, or press **Go Live**.\n\n'
+                f'```{details}```'
+            )
+        },
+        'cold_restart': {
+            'title': '[INFO] Cold Restart - Waiting For YouTube To Release The Stream',
+            'message': (
+                '**YouTube is receiving the stream but no broadcast is live.**\n\n'
+                'This happens after a dropped connection: the encoder reconnects before '
+                'YouTube has marked the stream inactive, so auto-start never fires. The '
+                'watchdog is stopping the encoder, waiting for YouTube to see the stream '
+                'end, then starting it again.\n\n'
                 f'```{details}```'
             )
         },
@@ -474,7 +497,7 @@ def alert_credential_error(error_type, details):
     })
 
     # Use green color for recovery, red for errors, orange for warnings
-    color = 65280 if 'recovered' in error_type else (16776960 if 'scope' in error_type or error_type == 'stream_offline' else 16711680)
+    color = 65280 if 'recovered' in error_type else (16776960 if 'scope' in error_type or error_type in ('stream_offline', 'cold_restart') else 16711680)
 
     send_discord_alert(msg['title'], msg['message'], color=color)
 
@@ -497,6 +520,8 @@ class WatchdogState:
         self.ingest_health = None
         self.offline_since = None
         self.last_check = None
+        self.cold_restarts = 0       # in the current not-live episode
+        self.last_cold_restart = None
         self.load()
 
     def load(self):
@@ -539,6 +564,8 @@ class WatchdogState:
                 'ingest_health': self.ingest_health,
                 'offline_for': int(time.time() - self.offline_since) if self.offline_since else 0,
                 'last_check': self.last_check,
+                'cold_restarts': self.cold_restarts,
+                'last_cold_restart': self.last_cold_restart,
             }
             with open(WATCHDOG_STATE_FILE, 'w') as f:
                 json.dump(data, f)
@@ -1132,6 +1159,83 @@ def restart_stream():
     return True
 
 
+def cold_restart(reason):
+    """Stop the encoder, wait until YouTube reports the stream inactive, then
+    let start.sh relaunch it. Returns True when a relaunch was released.
+
+    A quick reconnect re-attaches to the broadcast that already ended and
+    YouTube never auto-starts a new one; only an inactive -> active transition
+    of the stream does that. This is the automated form of the operator's
+    Stop, wait, Start.
+    """
+    import youtube_api
+    if is_paused():
+        return False
+    if get_ffmpeg_pid() is None:
+        logger.info("Cold restart requested but no encoder is running - start.sh is already relaunching")
+        return False
+
+    logger.info("=" * 50)
+    logger.info(f"COLD RESTART: {reason}")
+    logger.info(f"Stopping the encoder and waiting up to {COLD_RESTART_MAX_GAP}s for YouTube "
+                f"to report the stream inactive, then {COLD_RESTART_MARGIN}s more")
+    logger.info("=" * 50)
+    record_event("watchdog", f"Cold restart: {reason}", "warn")
+    alert_credential_error('cold_restart', reason)
+    state.total_restarts += 1
+    state.last_restart = datetime.now()
+    state.cold_restarts += 1
+    state.last_cold_restart = int(time.time())
+    state.save()
+
+    # Hold the supervisor until released below (or until the cap expires)
+    try:
+        with open(RESTART_HOLD_FILE, 'w') as f:
+            f.write(str(int(time.time() + COLD_RESTART_MAX_GAP + COLD_RESTART_MARGIN + 30)))
+    except OSError as e:
+        logger.warning(f"Could not write restart hold file: {e}")
+    stop_ffmpeg_gracefully()
+
+    started = time.time()
+    released = False
+    while time.time() - started < COLD_RESTART_MAX_GAP:
+        if not interruptible_sleep(15):
+            logger.info("Operator stopped the broadcast during the cold restart - abandoned")
+            try:
+                os.remove(RESTART_HOLD_FILE)
+            except OSError:
+                pass
+            return False
+        try:
+            snap = youtube_api.snapshot(stream_key=YOUTUBE_KEY, max_age=0)
+        except Exception as e:
+            logger.warning(f"Cold restart: YouTube poll failed ({e}) - still waiting")
+            continue
+        ingest = snap.get("ingest") or {}
+        waited = int(time.time() - started)
+        if not snap.get("available"):
+            logger.warning(f"Cold restart: YouTube API unavailable ({snap.get('note')}) after {waited}s")
+            continue
+        if not ingest or ingest.get("stream_status") != "active" or ingest.get("health") in (None, "noData"):
+            logger.info(f"Cold restart: YouTube reports the stream "
+                        f"{ingest.get('stream_status') or 'gone'}/{ingest.get('health') or 'n/a'} after {waited}s")
+            released = True
+            break
+        logger.info(f"Cold restart: YouTube still reports the stream {ingest.get('stream_status')}/"
+                    f"{ingest.get('health')} after {waited}s - waiting")
+    if not released:
+        logger.warning(f"Cold restart: YouTube never reported the stream inactive within "
+                       f"{COLD_RESTART_MAX_GAP}s - relaunching anyway")
+    if not interruptible_sleep(COLD_RESTART_MARGIN):
+        return False
+    try:
+        os.remove(RESTART_HOLD_FILE)
+    except OSError:
+        pass
+    logger.info("Cold restart: hold released - start.sh relaunches the encoder now")
+    return True
+
+
 def verify_stream_recovery():
     """
     Wait for stream to come back online and verify stability.
@@ -1346,6 +1450,8 @@ def run_watchdog():
     logger.info(f"Startup grace (every encoder start): {STARTUP_DELAY}s")
     logger.info(f"Offline grace before recovery: {OFFLINE_GRACE}s")
     logger.info(f"Max futile recoveries before standing by: {MAX_RECOVERIES}")
+    logger.info(f"Cold restart: wait up to {COLD_RESTART_MAX_GAP}s for YouTube to release the stream, "
+                f"+{COLD_RESTART_MARGIN}s; retried every {COLD_RESTART_INTERVAL}s while not live")
     logger.info(f"RTSP health check: {'Enabled' if RTSP_CHECK_ENABLED else 'Disabled'}")
     logger.info(f"Verbose logging: {'Enabled' if VERBOSE_LOGGING else 'Disabled'}")
     logger.info("=" * 50)
@@ -1398,6 +1504,8 @@ def run_watchdog():
         state.offline_since = None
         state.failed_recoveries = 0
         state.standby = None
+        state.cold_restarts = 0
+        state.last_cold_restart = None
 
     while True:
         try:
@@ -1450,6 +1558,7 @@ def run_watchdog():
                 state.offline_since = None
                 state.failed_recoveries = 0
                 state.standby = None
+                state.cold_restarts = 0
 
                 if state.attempt == 0:
                     state.reset_backoff()  # Refresh last_healthy timestamp
@@ -1500,16 +1609,53 @@ def run_watchdog():
                                    f"check {consecutive_offline}, ingest: {health or 'n/a'})")
                     state.save()
 
+                elif (snap or {}).get("broadcast") and (snap["broadcast"].get("lifecycle") in ("testing", "liveStarting")):
+                    # YouTube is in the middle of starting it - leave it alone
+                    logger.info(f"Broadcast is {snap['broadcast']['lifecycle']} on YouTube - "
+                                f"waiting for it to go live")
+                    state.save()
+
                 elif health in ("good", "ok", "bad"):
-                    # YouTube IS receiving our data. No broadcast is live
-                    # because of something on the YouTube side (auto-start
-                    # off, broadcast not bound, Studio waiting for Go Live).
-                    # Killing a working encoder only adds a disconnect.
-                    enter_standby('broadcast_not_live',
-                                  f"Offline for {offline_for}s while YouTube reports the ingest as "
-                                  f"'{health}'" + (f" ({', '.join((snap.get('ingest') or {}).get('reasons') or [])})"
-                                                   if (snap.get('ingest') or {}).get('reasons') else "")
-                                  + f". Encoder running: {get_ffmpeg_pid() is not None}.")
+                    # YouTube IS receiving our data, yet no broadcast is live.
+                    # Nearly always: the encoder reconnected after a drop
+                    # before YouTube marked the stream inactive, so auto-start
+                    # never fired. A plain restart repeats the mistake; a cold
+                    # restart (stop, wait for inactive, start) is the fix.
+                    reasons = (snap.get('ingest') or {}).get('reasons') or []
+                    detail = (f"Offline for {offline_for}s while YouTube reports the ingest as '{health}'"
+                              + (f" ({', '.join(reasons)})" if reasons else "")
+                              + f". Encoder running: {get_ffmpeg_pid() is not None}.")
+                    due = (state.last_cold_restart is None
+                           or now - state.last_cold_restart >= COLD_RESTART_INTERVAL)
+                    if due and not is_fallback_mode():
+                        if state.standby:
+                            state.standby = None
+                        if cold_restart(detail) and verify_stream_recovery():
+                            consecutive_offline = 0
+                            state.offline_since = None
+                            state.failed_recoveries = 0
+                            state.cold_restarts = 0
+                            state.save()
+                            logger.info("[OK] Cold restart brought the broadcast live")
+                            record_event("watchdog_resume", "Cold restart brought the broadcast live", "success")
+                            interruptible_sleep(10)
+                            ensure_broadcast_public()
+                            last_public_check = datetime.now()
+                            alert_credential_error('stream_recovered',
+                                f"Broadcast live again after a cold restart.\n"
+                                f"Total restarts this session: {state.total_restarts}")
+                            alerted_offline = False
+                        else:
+                            consecutive_offline = 0
+                            state.offline_since = None
+                            state.save()
+                            logger.warning("Cold restart did not bring a broadcast live - "
+                                           "re-evaluating from scratch")
+                    else:
+                        wait_left = int(COLD_RESTART_INTERVAL - (now - (state.last_cold_restart or now)))
+                        enter_standby('broadcast_not_live',
+                                      detail + f" Cold restart #{state.cold_restarts} did not help; "
+                                      f"next one in {max(0, wait_left) // 60} min unless Studio is fixed first.")
 
                 elif state.failed_recoveries >= MAX_RECOVERIES and encoder_locally_healthy():
                     enter_standby('restarts_not_helping',

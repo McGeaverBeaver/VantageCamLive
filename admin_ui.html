@@ -312,7 +312,7 @@
   .banner.warn { border-color: var(--orange); background: rgba(210,153,34,.10); }
   .banner.info { border-color: var(--accent); background: rgba(88,166,255,.08); }
   .banner .bico { font-size: 16px; line-height: 1.2; }
-  .banner b { display: block; margin-bottom: 3px; }
+  .banner > div > b { display: block; margin-bottom: 3px; }
   .banner p { font-size: 12.5px; color: var(--muted); }
   .banner code { background: var(--panel2); padding: 1px 5px; border-radius: 3px; font-size: 12px; color: var(--text); }
 
@@ -977,7 +977,16 @@ function renderStatus(s) {
          watchdog is standing down. Press <b>Start Broadcast</b> to resume.</p></div></div>`;
     document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
   } else if (hold > 0) {
-    zone.innerHTML = `<div class="banner warn"><span class="bico">&#9203;</span><div>
+    const coldActive = wdState.last_cold_restart && (Date.now() / 1000 - wdState.last_cold_restart) < 400;
+    zone.innerHTML = coldActive
+      ? `<div class="banner warn"><span class="bico">&#9203;</span><div>
+      <b>Cold restart in progress — waiting for YouTube to release the stream (up to ${hold}s).</b>
+      <p>YouTube was receiving the stream but had not started a broadcast. The encoder has been stopped
+         on purpose; it relaunches as soon as YouTube reports the stream inactive, so a fresh connection
+         triggers auto-start. Retry Now skips the wait and may repeat the problem.</p>
+      <button id="btnRetryNow" class="primary" style="margin-top:8px">&#9654; Retry Now</button>
+    </div></div>`
+      : `<div class="banner warn"><span class="bico">&#9203;</span><div>
       <b>Restart backoff in progress — ${hold}s remaining.</b>
       <p>The watchdog is pacing reconnects after repeated failures. If you have fixed the
          underlying problem you do not have to wait it out.</p>
@@ -1017,11 +1026,15 @@ function renderStatus(s) {
         : 'The camera is also unreachable — check the camera first.'}</p></div></div>`;
     document.querySelector('[data-view="diagnostics"]').classList.add("alert");
   } else if (st.broadcasting && wdState.standby === "broadcast_not_live") {
+    const lastCold = wdState.last_cold_restart
+      ? new Date(wdState.last_cold_restart * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
     zone.innerHTML = `<div class="banner warn"><span class="bico">&#9888;</span><div>
       <b>YouTube is receiving the stream, but no broadcast is live.</b>
       <p>The encoder is publishing and YouTube reports the ingest as
-         <b>${esc((ingest && ingest.health) || "healthy")}</b>, so restarting it will not help — the watchdog is
-         standing by. In <b>YouTube Studio</b> make sure the stream key has a broadcast with
+         <b>${esc((ingest && ingest.health) || "healthy")}</b>. This usually follows a dropped connection:
+         the encoder reconnected before YouTube marked the stream inactive, so auto-start never fired.
+         ${lastCold ? `The watchdog tried a cold restart (stop, wait for YouTube to see the stream end, start) at <b>${lastCold}</b> and it did not help; it will try again later.` : "The watchdog will do a cold restart (stop, wait for YouTube to see the stream end, start)."}
+         If it keeps failing, in <b>YouTube Studio</b> make sure the stream key has a broadcast with
          <b>auto-start</b> enabled, or press <b>Go Live</b> there.</p></div></div>`;
     document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
   } else if (st.broadcasting && ingest && ingest.health === "noData" && st.uptime_seconds > 90) {
@@ -1077,7 +1090,7 @@ function renderStatus(s) {
 
   const ws = wd.state || {};
   const standbyText = {
-    broadcast_not_live: "standing by — YouTube receives the stream but no broadcast is live",
+    broadcast_not_live: "standing by — YouTube receives the stream but no broadcast is live (cold restart did not help)",
     restarts_not_helping: "standing by — restarts were not helping; encoder is healthy",
   };
   let wdVerdict;
@@ -1093,6 +1106,7 @@ function renderStatus(s) {
     ["Verdict", wdVerdict],
     ["YouTube ingest", ws.ingest_health ? esc(ws.ingest_health) : "—"],
     ["Failed recoveries", ws.failed_recoveries != null ? ws.failed_recoveries : "—"],
+    ["Cold restarts", ws.cold_restarts ? ws.cold_restarts + (ws.last_cold_restart ? " (last " + new Date(ws.last_cold_restart * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")" : "") : "0"],
     ["Total restarts", ws.total_restarts != null ? ws.total_restarts : "—"],
     ["Backoff attempt", ws.attempt != null ? ws.attempt : "—"],
     ["Last healthy", ws.last_healthy ? esc(String(ws.last_healthy).replace("T"," ").slice(0,19)) : "—"],
