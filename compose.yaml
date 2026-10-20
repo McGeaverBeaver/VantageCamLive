@@ -189,7 +189,7 @@ services:
       # receives the stream, but sits on "Preparing stream"
       # - WATCHDOG_GO_LIVE=true
       # - WATCHDOG_GO_LIVE_ATTEMPTS=2
-      # - WATCHDOG_COLD_RESTART_INTERVAL=1800
+      # - WATCHDOG_COLD_RESTART_INTERVAL=600
 
       # Seconds to wait for YouTube to show "live" after restart
       - WATCHDOG_VERIFICATION_TIMEOUT=300

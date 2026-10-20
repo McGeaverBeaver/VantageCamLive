@@ -1276,7 +1276,7 @@ no key there is no broadcast to watch.
 | `WATCHDOG_COLD_RESTART_MARGIN` | `45` | Cold restart: extra seconds after YouTube reports inactive, before relaunching |
 | `WATCHDOG_GO_LIVE` | `true` | Press Go Live through the API when a bound broadcast is ready and receiving but not started |
 | `WATCHDOG_GO_LIVE_ATTEMPTS` | `2` | Go Live attempts per episode before falling back to a cold restart |
-| `WATCHDOG_COLD_RESTART_INTERVAL` | `1800` | How often a cold restart is retried while YouTube receives the stream but nothing is live |
+| `WATCHDOG_COLD_RESTART_INTERVAL` | `600` | How often a cold restart is retried while YouTube receives the stream but nothing is live |
 | `WATCHDOG_CHECK_INTERVAL` | `30` | Check interval (seconds) |
 | `WATCHDOG_INITIAL_DELAY` | `10` | Initial backoff delay, doubling each failure |
 | `WATCHDOG_MAX_DELAY` | `900` | Backoff ceiling (15 min) |

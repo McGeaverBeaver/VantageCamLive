@@ -96,7 +96,7 @@ MAX_RECOVERIES = int(os.getenv("WATCHDOG_MAX_RECOVERIES", "3"))
 # is retried while the condition persists.
 COLD_RESTART_MAX_GAP = int(os.getenv("WATCHDOG_COLD_RESTART_MAX_GAP", "180"))
 COLD_RESTART_MARGIN = int(os.getenv("WATCHDOG_COLD_RESTART_MARGIN", "45"))
-COLD_RESTART_INTERVAL = int(os.getenv("WATCHDOG_COLD_RESTART_INTERVAL", "1800"))
+COLD_RESTART_INTERVAL = int(os.getenv("WATCHDOG_COLD_RESTART_INTERVAL", "600"))
 
 # Go Live through the API. When YouTube has an upcoming broadcast bound to
 # our stream and is receiving us but sits on "Preparing stream", this is the
