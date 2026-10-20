@@ -101,7 +101,11 @@ only cure was Stop → wait → Start.* The causes were in the recovery logic, n
 - **The watchdog now judges with YouTube's own ingest health**, not only "is a broadcast
   active". It asks the Data API whether YouTube is *receiving* our stream key
   (`liveStreams.status.healthStatus`).
-- **"Receiving but not live" is fixed the way you used to fix it by hand.** After a dropped
+- **"Preparing stream" forever is fixed by pressing Go Live for you.** When YouTube has a
+  broadcast bound to the stream, is receiving it (health good), and still does not start it, the
+  watchdog transitions the broadcast to live through the API (`liveBroadcasts.transition`), which is
+  exactly the Studio button, up to `WATCHDOG_GO_LIVE_ATTEMPTS` times per episode.
+- **"Receiving but not live" with no broadcast is fixed the way you used to fix it by hand.** After a dropped
   connection the encoder reconnects within seconds, YouTube re-attaches the data to the
   broadcast that already ended, and auto-start never fires because it only triggers on an
   inactive → active transition of the stream. The watchdog now does a **cold restart**: stop the
@@ -926,7 +930,10 @@ The watchdog monitors your stream and automatically recovers from failures.
    data** (`liveStreams.status.healthStatus`: good / ok / bad / noData).
 3. **Waits for the offline verdict to persist** (`WATCHDOG_OFFLINE_GRACE`, 120 s past the grace).
 4. **Decides what kind of failure it is:**
-   - YouTube **is receiving** the stream but no broadcast is live → the encoder reconnected before
+   - YouTube **is receiving** the stream and has an **upcoming broadcast bound to it** that it does
+     not start ("Preparing stream" in Studio) → the watchdog **presses Go Live through the API**
+     (`liveBroadcasts.transition`), via the monitor/testing stage when the broadcast has one.
+   - YouTube **is receiving** the stream but no broadcast exists → the encoder reconnected before
      YouTube saw the stream end, so auto-start never fired. The watchdog does a **cold restart**:
      stop, wait until YouTube reports the stream inactive (up to `WATCHDOG_COLD_RESTART_MAX_GAP`),
      wait `WATCHDOG_COLD_RESTART_MARGIN` more, start. If that does not bring a broadcast up it
@@ -1266,7 +1273,9 @@ no key there is no broadcast to watch.
 | `WATCHDOG_OFFLINE_GRACE` | `120` | How long the stream must stay offline (past the grace) before a recovery starts |
 | `WATCHDOG_MAX_RECOVERIES` | `3` | Futile recoveries in a row after which a locally healthy encoder is left alone |
 | `WATCHDOG_COLD_RESTART_MAX_GAP` | `180` | Cold restart: longest wait for YouTube to report the stream inactive before relaunching anyway |
-| `WATCHDOG_COLD_RESTART_MARGIN` | `20` | Cold restart: extra seconds after YouTube reports inactive, before relaunching |
+| `WATCHDOG_COLD_RESTART_MARGIN` | `45` | Cold restart: extra seconds after YouTube reports inactive, before relaunching |
+| `WATCHDOG_GO_LIVE` | `true` | Press Go Live through the API when a bound broadcast is ready and receiving but not started |
+| `WATCHDOG_GO_LIVE_ATTEMPTS` | `2` | Go Live attempts per episode before falling back to a cold restart |
 | `WATCHDOG_COLD_RESTART_INTERVAL` | `1800` | How often a cold restart is retried while YouTube receives the stream but nothing is live |
 | `WATCHDOG_CHECK_INTERVAL` | `30` | Check interval (seconds) |
 | `WATCHDOG_INITIAL_DELAY` | `10` | Initial backoff delay, doubling each failure |

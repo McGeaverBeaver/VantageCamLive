@@ -184,7 +184,11 @@ services:
       # Cold restart (YouTube receiving the stream but no broadcast live):
       # stop, wait for YouTube to report the stream inactive, start.
       # - WATCHDOG_COLD_RESTART_MAX_GAP=180
-      # - WATCHDOG_COLD_RESTART_MARGIN=20
+      # - WATCHDOG_COLD_RESTART_MARGIN=45
+      # Press Go Live through the API when YouTube has a broadcast ready,
+      # receives the stream, but sits on "Preparing stream"
+      # - WATCHDOG_GO_LIVE=true
+      # - WATCHDOG_GO_LIVE_ATTEMPTS=2
       # - WATCHDOG_COLD_RESTART_INTERVAL=1800
 
       # Seconds to wait for YouTube to show "live" after restart

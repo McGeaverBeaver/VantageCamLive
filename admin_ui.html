@@ -1033,7 +1033,7 @@ function renderStatus(s) {
       <p>The encoder is publishing and YouTube reports the ingest as
          <b>${esc((ingest && ingest.health) || "healthy")}</b>. This usually follows a dropped connection:
          the encoder reconnected before YouTube marked the stream inactive, so auto-start never fired.
-         ${lastCold ? `The watchdog tried a cold restart (stop, wait for YouTube to see the stream end, start) at <b>${lastCold}</b> and it did not help; it will try again later.` : "The watchdog will do a cold restart (stop, wait for YouTube to see the stream end, start)."}
+         ${wdState.go_live_attempts ? `The watchdog pressed <b>Go Live</b> through the API ${wdState.go_live_attempts} time${wdState.go_live_attempts === 1 ? "" : "s"} without the broadcast going live. ` : ""}${lastCold ? `It tried a cold restart (stop, wait for YouTube to see the stream end, start) at <b>${lastCold}</b> and it did not help; it will try again later.` : "The watchdog will press Go Live through the API if a broadcast is ready, else do a cold restart (stop, wait for YouTube to see the stream end, start)."}
          If it keeps failing, in <b>YouTube Studio</b> make sure the stream key has a broadcast with
          <b>auto-start</b> enabled, or press <b>Go Live</b> there.</p></div></div>`;
     document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
@@ -1106,6 +1106,7 @@ function renderStatus(s) {
     ["Verdict", wdVerdict],
     ["YouTube ingest", ws.ingest_health ? esc(ws.ingest_health) : "—"],
     ["Failed recoveries", ws.failed_recoveries != null ? ws.failed_recoveries : "—"],
+    ["Go Live via API", ws.go_live_attempts ? ws.go_live_attempts + (ws.last_go_live ? " (last " + new Date(ws.last_go_live * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")" : "") : "0"],
     ["Cold restarts", ws.cold_restarts ? ws.cold_restarts + (ws.last_cold_restart ? " (last " + new Date(ws.last_cold_restart * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")" : "") : "0"],
     ["Total restarts", ws.total_restarts != null ? ws.total_restarts : "—"],
     ["Backoff attempt", ws.attempt != null ? ws.attempt : "—"],

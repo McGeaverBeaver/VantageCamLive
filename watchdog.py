@@ -95,8 +95,15 @@ MAX_RECOVERIES = int(os.getenv("WATCHDOG_MAX_RECOVERIES", "3"))
 # reports the stream inactive, start. These bound that wait and how often it
 # is retried while the condition persists.
 COLD_RESTART_MAX_GAP = int(os.getenv("WATCHDOG_COLD_RESTART_MAX_GAP", "180"))
-COLD_RESTART_MARGIN = int(os.getenv("WATCHDOG_COLD_RESTART_MARGIN", "20"))
+COLD_RESTART_MARGIN = int(os.getenv("WATCHDOG_COLD_RESTART_MARGIN", "45"))
 COLD_RESTART_INTERVAL = int(os.getenv("WATCHDOG_COLD_RESTART_INTERVAL", "1800"))
+
+# Go Live through the API. When YouTube has an upcoming broadcast bound to
+# our stream and is receiving us but sits on "Preparing stream", this is the
+# button a human would press in Studio. Attempted (at most this many times
+# per episode) before a cold restart is considered.
+GO_LIVE_ENABLED = os.getenv("WATCHDOG_GO_LIVE", "true").lower() == "true"
+GO_LIVE_MAX_ATTEMPTS = int(os.getenv("WATCHDOG_GO_LIVE_ATTEMPTS", "2"))
 
 # The stream key, to look up YouTube's ingest health for OUR stream
 YOUTUBE_KEY = os.getenv("YOUTUBE_KEY", "")
@@ -468,6 +475,15 @@ def alert_credential_error(error_type, details):
                 f'```{details}```'
             )
         },
+        'go_live': {
+            'title': '[INFO] Pressing Go Live Through The API',
+            'message': (
+                '**YouTube is receiving the stream and has a broadcast ready, but is not starting it.**\n\n'
+                'This is the "Preparing stream" state in Studio. The watchdog is transitioning the '
+                'broadcast to live through the API - the same thing as pressing Go Live.\n\n'
+                f'```{details}```'
+            )
+        },
         'cold_restart': {
             'title': '[INFO] Cold Restart - Waiting For YouTube To Release The Stream',
             'message': (
@@ -497,7 +513,7 @@ def alert_credential_error(error_type, details):
     })
 
     # Use green color for recovery, red for errors, orange for warnings
-    color = 65280 if 'recovered' in error_type else (16776960 if 'scope' in error_type or error_type in ('stream_offline', 'cold_restart') else 16711680)
+    color = 65280 if 'recovered' in error_type else (16776960 if 'scope' in error_type or error_type in ('stream_offline', 'cold_restart', 'go_live') else 16711680)
 
     send_discord_alert(msg['title'], msg['message'], color=color)
 
@@ -522,6 +538,8 @@ class WatchdogState:
         self.last_check = None
         self.cold_restarts = 0       # in the current not-live episode
         self.last_cold_restart = None
+        self.go_live_attempts = 0    # in the current not-live episode
+        self.last_go_live = None
         self.load()
 
     def load(self):
@@ -566,6 +584,8 @@ class WatchdogState:
                 'last_check': self.last_check,
                 'cold_restarts': self.cold_restarts,
                 'last_cold_restart': self.last_cold_restart,
+                'go_live_attempts': self.go_live_attempts,
+                'last_go_live': self.last_go_live,
             }
             with open(WATCHDOG_STATE_FILE, 'w') as f:
                 json.dump(data, f)
@@ -1159,6 +1179,74 @@ def restart_stream():
     return True
 
 
+def go_live(broadcast, ingest):
+    """Transition an upcoming broadcast that our stream feeds to 'live' - the
+    API equivalent of Studio's Go Live button. Returns True once YouTube has
+    accepted the transition (the caller verifies it actually went live)."""
+    import youtube_api
+    bid = broadcast.get("id")
+    lifecycle = broadcast.get("lifecycle")
+    title = broadcast.get("title", "")
+    logger.info("=" * 50)
+    logger.info(f"GO LIVE via API: '{title}' ({bid}) is {lifecycle}, stream "
+                f"{ingest.get('stream_status')}/{ingest.get('health')}")
+    logger.info("=" * 50)
+    record_event("watchdog", f"Pressing Go Live through the API for '{title}' (was {lifecycle})", "warn")
+    alert_credential_error('go_live', f"'{title}' lifecycle {lifecycle}; ingest {ingest.get('health')}. "
+                                      f"Attempt #{state.go_live_attempts}")
+    state.last_go_live = int(time.time())
+    state.save()
+    yt = youtube_api.client()
+
+    def wait_for(statuses, limit=60):
+        waited = 0
+        while waited < limit:
+            if not interruptible_sleep(10):
+                return None
+            waited += 10
+            b = yt.get_broadcast(bid)
+            if b is None:
+                return None
+            if b.get("lifecycle") in statuses:
+                return b.get("lifecycle")
+        return yt.get_broadcast(bid).get("lifecycle")
+
+    try:
+        if lifecycle in ("ready", "created"):
+            # With a monitor stream the broadcast must pass through 'testing'
+            # first; without one 'live' is allowed straight away. The flag
+            # is not always reported, so fall back to the two-step path when
+            # the direct transition is refused.
+            if broadcast.get("monitor_stream"):
+                logger.info("Monitor stream enabled - transitioning to testing first")
+                yt.transition(bid, "testing")
+                now_state = wait_for(("testing", "live", "liveStarting"))
+                logger.info(f"Lifecycle after testing transition: {now_state}")
+            try:
+                new = yt.transition(bid, "live")
+            except youtube_api.YouTubeError as e:
+                if "invalidTransition" not in e.message and "transition" not in e.message.lower():
+                    raise
+                logger.info(f"Direct live transition refused ({e.message}) - trying via testing")
+                yt.transition(bid, "testing")
+                wait_for(("testing", "live", "liveStarting"))
+                new = yt.transition(bid, "live")
+        elif lifecycle in ("testing", "testStarting"):
+            new = yt.transition(bid, "live")
+        else:
+            logger.info(f"Lifecycle {lifecycle} is not something Go Live applies to")
+            return False
+        logger.info(f"Go Live accepted - lifecycle now {new}")
+        record_event("watchdog", f"Go Live accepted for '{title}' (lifecycle {new})", "success")
+        youtube_api.invalidate_snapshot()
+        return True
+    except youtube_api.YouTubeError as e:
+        logger.warning(f"Go Live via API failed: {e.message}")
+        record_event("watchdog", f"Go Live via the API failed: {e.message}", "error")
+        youtube_api.invalidate_snapshot()
+        return False
+
+
 def cold_restart(reason):
     """Stop the encoder, wait until YouTube reports the stream inactive, then
     let start.sh relaunch it. Returns True when a relaunch was released.
@@ -1216,7 +1304,8 @@ def cold_restart(reason):
         if not snap.get("available"):
             logger.warning(f"Cold restart: YouTube API unavailable ({snap.get('note')}) after {waited}s")
             continue
-        if not ingest or ingest.get("stream_status") != "active" or ingest.get("health") in (None, "noData"):
+        if (not ingest or ingest.get("stream_status") != "active"
+                or (ingest.get("health") in (None, "noData") and waited >= 60)):
             logger.info(f"Cold restart: YouTube reports the stream "
                         f"{ingest.get('stream_status') or 'gone'}/{ingest.get('health') or 'n/a'} after {waited}s")
             released = True
@@ -1506,6 +1595,7 @@ def run_watchdog():
         state.standby = None
         state.cold_restarts = 0
         state.last_cold_restart = None
+        state.go_live_attempts = 0
 
     while True:
         try:
@@ -1559,6 +1649,7 @@ def run_watchdog():
                 state.failed_recoveries = 0
                 state.standby = None
                 state.cold_restarts = 0
+                state.go_live_attempts = 0
 
                 if state.attempt == 0:
                     state.reset_backoff()  # Refresh last_healthy timestamp
@@ -1609,10 +1700,9 @@ def run_watchdog():
                                    f"check {consecutive_offline}, ingest: {health or 'n/a'})")
                     state.save()
 
-                elif (snap or {}).get("broadcast") and (snap["broadcast"].get("lifecycle") in ("testing", "liveStarting")):
+                elif (snap or {}).get("broadcast") and (snap["broadcast"].get("lifecycle") == "liveStarting"):
                     # YouTube is in the middle of starting it - leave it alone
-                    logger.info(f"Broadcast is {snap['broadcast']['lifecycle']} on YouTube - "
-                                f"waiting for it to go live")
+                    logger.info("Broadcast is liveStarting on YouTube - waiting for it to go live")
                     state.save()
 
                 elif health in ("good", "ok", "bad"):
@@ -1625,9 +1715,45 @@ def run_watchdog():
                     detail = (f"Offline for {offline_for}s while YouTube reports the ingest as '{health}'"
                               + (f" ({', '.join(reasons)})" if reasons else "")
                               + f". Encoder running: {get_ffmpeg_pid() is not None}.")
+                    b = snap.get("broadcast") or {}
+                    ingest = snap.get("ingest") or {}
+                    # An upcoming broadcast fed by OUR stream that YouTube is
+                    # receiving but not starting ("Preparing stream" in
+                    # Studio): press Go Live for it before anything drastic.
+                    can_go_live = (GO_LIVE_ENABLED and b and b.get("state") == "upcoming"
+                                   and b.get("lifecycle") in ("ready", "created", "testing", "testStarting")
+                                   and ingest.get("stream_status") == "active"
+                                   and (not b.get("bound_stream_id") or not ingest.get("id")
+                                        or b.get("bound_stream_id") == ingest.get("id")))
                     due = (state.last_cold_restart is None
                            or now - state.last_cold_restart >= COLD_RESTART_INTERVAL)
-                    if due and not is_fallback_mode():
+                    if can_go_live and state.go_live_attempts < GO_LIVE_MAX_ATTEMPTS and not is_fallback_mode():
+                        state.go_live_attempts += 1
+                        if state.standby:
+                            state.standby = None
+                        if go_live(b, ingest) and verify_stream_recovery():
+                            consecutive_offline = 0
+                            state.offline_since = None
+                            state.failed_recoveries = 0
+                            state.cold_restarts = 0
+                            state.go_live_attempts = 0
+                            state.save()
+                            logger.info("[OK] Go Live through the API brought the broadcast live")
+                            record_event("watchdog_resume", "Go Live through the API brought the broadcast live", "success")
+                            interruptible_sleep(10)
+                            ensure_broadcast_public()
+                            last_public_check = datetime.now()
+                            alert_credential_error('stream_recovered',
+                                f"Broadcast live again after Go Live through the API.\n"
+                                f"Total restarts this session: {state.total_restarts}")
+                            alerted_offline = False
+                        else:
+                            consecutive_offline = 0
+                            state.offline_since = None
+                            state.save()
+                            logger.warning(f"Go Live attempt #{state.go_live_attempts} did not bring the "
+                                           f"broadcast live - re-evaluating from scratch")
+                    elif due and not is_fallback_mode():
                         if state.standby:
                             state.standby = None
                         if cold_restart(detail) and verify_stream_recovery():
@@ -1635,6 +1761,7 @@ def run_watchdog():
                             state.offline_since = None
                             state.failed_recoveries = 0
                             state.cold_restarts = 0
+                            state.go_live_attempts = 0
                             state.save()
                             logger.info("[OK] Cold restart brought the broadcast live")
                             record_event("watchdog_resume", "Cold restart brought the broadcast live", "success")
@@ -1654,8 +1781,9 @@ def run_watchdog():
                     else:
                         wait_left = int(COLD_RESTART_INTERVAL - (now - (state.last_cold_restart or now)))
                         enter_standby('broadcast_not_live',
-                                      detail + f" Cold restart #{state.cold_restarts} did not help; "
-                                      f"next one in {max(0, wait_left) // 60} min unless Studio is fixed first.")
+                                      detail + f" Go Live attempts: {state.go_live_attempts}; cold restart "
+                                      f"#{state.cold_restarts} did not help; next one in "
+                                      f"{max(0, wait_left) // 60} min unless Studio is fixed first.")
 
                 elif state.failed_recoveries >= MAX_RECOVERIES and encoder_locally_healthy():
                     enter_standby('restarts_not_helping',

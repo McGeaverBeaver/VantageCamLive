@@ -154,22 +154,61 @@ class YouTubeClient:
         an upcoming broadcast too, which is why both are considered.
         """
         for status in ("active", "upcoming"):
-            params = urlencode({"part": "id,status,snippet",
+            params = urlencode({"part": "id,status,snippet,contentDetails",
                                 "broadcastStatus": status,
                                 "broadcastType": "all"})
             result = self._request(f"{API_BASE}/liveBroadcasts?{params}")
             items = result.get("items") or []
             if items:
-                b = items[0]
-                return {
-                    "id": b["id"],
-                    "title": b.get("snippet", {}).get("title", ""),
-                    "privacy": b.get("status", {}).get("privacyStatus", ""),
-                    "lifecycle": b.get("status", {}).get("lifeCycleStatus", ""),
-                    "state": status,
-                    "watch_url": f"https://www.youtube.com/watch?v={b['id']}",
-                }
+                return self._broadcast_record(items[0], status)
         return None
+
+    @staticmethod
+    def _broadcast_record(b, state):
+        cd = b.get("contentDetails", {}) or {}
+        monitor = (cd.get("monitorStream") or {}).get("enableMonitorStream")
+        return {
+            "id": b["id"],
+            "title": b.get("snippet", {}).get("title", ""),
+            "privacy": b.get("status", {}).get("privacyStatus", ""),
+            "lifecycle": b.get("status", {}).get("lifeCycleStatus", ""),
+            "state": state,
+            "watch_url": f"https://www.youtube.com/watch?v={b['id']}",
+            # What "Go Live" needs to know: which stream feeds it, whether a
+            # monitor (testing) stage sits before live, and the auto flags.
+            "bound_stream_id": cd.get("boundStreamId"),
+            "monitor_stream": bool(monitor) if monitor is not None else None,
+            "auto_start": cd.get("enableAutoStart"),
+            "auto_stop": cd.get("enableAutoStop"),
+        }
+
+    def get_broadcast(self, broadcast_id):
+        """Fresh lifecycle/privacy for one broadcast, or None if it is gone."""
+        params = urlencode({"part": "id,status,snippet,contentDetails", "id": broadcast_id})
+        result = self._request(f"{API_BASE}/liveBroadcasts?{params}")
+        items = result.get("items") or []
+        if not items:
+            return None
+        lifecycle = items[0].get("status", {}).get("lifeCycleStatus", "")
+        state = "active" if lifecycle in ("live", "liveStarting", "testing", "testStarting") else "upcoming"
+        return self._broadcast_record(items[0], state)
+
+    def transition(self, broadcast_id, status):
+        """liveBroadcasts.transition - the API form of Studio's Go Live button
+        ('live'), the monitor stage ('testing') or ending ('complete').
+        Returns the lifecycle YouTube reports afterwards. A 'redundant
+        transition' (already in that state) is treated as success."""
+        if status not in ("testing", "live", "complete"):
+            self._fail("bad_request", f"unknown transition {status}")
+        params = urlencode({"broadcastStatus": status, "id": broadcast_id, "part": "status"})
+        try:
+            result = self._request(f"{API_BASE}/liveBroadcasts/transition?{params}",
+                                   data=b"", method="POST", timeout=20)
+        except YouTubeError as e:
+            if "redundantTransition" in e.message or "redundant" in e.message.lower():
+                return status
+            raise
+        return result.get("status", {}).get("lifeCycleStatus", "")
 
     def set_privacy(self, broadcast_id, privacy):
         """Set a broadcast's visibility. Only the status part is sent, so
