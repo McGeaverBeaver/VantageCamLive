@@ -183,9 +183,9 @@ if [ "$PUSH" = "1" ]; then
     if [ -n "${GHCR_TOKEN:-}" ] && [ -z "${GHCR_USER:-}" ]; then
         if [ "$HAVE_GH" = "1" ]; then
             GHCR_USER="$(gh api user -q .login 2>/dev/null || true)"
-            [ -n "$GHCR_USER" ] || GHCR_USER="$(gh auth status -h github.com 2>&1 | sed -n 's/.*\(account\|as\) \([A-Za-z0-9-]*\).*/\2/p' | head -n1)"
+            [ -n "${GHCR_USER:-}" ] || GHCR_USER="$(gh auth status -h github.com 2>&1 | sed -n 's/.*\(account\|as\) \([A-Za-z0-9-]*\).*/\2/p' | head -n1)"
         fi
-        [ -n "$GHCR_USER" ] || GHCR_USER="${IMAGE%%/*}"
+        [ -n "${GHCR_USER:-}" ] || GHCR_USER="${IMAGE%%/*}"
     fi
     if [ -n "${GHCR_TOKEN:-}" ]; then
         log "Logging in to $REGISTRY as $GHCR_USER (token from $TOKEN_SOURCE)..."
