@@ -30,7 +30,7 @@
 #  is used. With --no-push no login is needed.
 #
 #  Typical cron / one-liner on the build box:
-#      cd /opt/VantageCamLive && ./build.sh --pull
+#      cd ~/VantageCamLive && ./build.sh --pull --amd64-only
 # ==============================================================================
 set -euo pipefail
 
