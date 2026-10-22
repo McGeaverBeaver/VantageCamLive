@@ -167,24 +167,28 @@ if [ "$PUSH" = "1" ]; then
         . "$ENV_FILE"
         set +a
     fi
-    if [ -z "${GHCR_TOKEN:-}" ] && command -v gh >/dev/null && gh auth status -h github.com >/dev/null 2>&1; then
+    HAVE_GH=0
+    if command -v gh >/dev/null && gh auth status -h github.com >/dev/null 2>&1; then HAVE_GH=1; fi
+    TOKEN_SOURCE="environment/build.env"
+    if [ -z "${GHCR_TOKEN:-}" ] && [ "$HAVE_GH" = "1" ]; then
         GHCR_TOKEN="$(gh auth token -h github.com 2>/dev/null || true)"
-        if [ -z "${GHCR_USER:-}" ]; then
-            # The login name: from the API, else from `gh auth status`
-            # ("account NAME" / "as NAME"), else the image owner - GHCR
-            # validates the token, not the spelling of the user.
-            GHCR_USER="$(gh api user -q .login 2>/dev/null || true)"
-            [ -n "$GHCR_USER" ] || GHCR_USER="$(gh auth status -h github.com 2>&1 | sed -n 's/.*\(account\|as\) \([A-Za-z0-9-]*\).*/\2/p' | head -n1)"
-            [ -n "$GHCR_USER" ] || GHCR_USER="${IMAGE%%/*}"
-        fi
-        [ -n "$GHCR_TOKEN" ] && log "Using the GitHub CLI login ($GHCR_USER) for $REGISTRY"
+        TOKEN_SOURCE="GitHub CLI"
         if [ -n "$GHCR_TOKEN" ] && ! gh auth status -h github.com 2>&1 | grep -q 'write:packages'; then
             warn "the gh login has no write:packages scope - run: gh auth refresh -h github.com -s write:packages"
         fi
     fi
+    # The login name, whichever way the token arrived: GHCR_USER if set, else
+    # the GitHub CLI's account, else the image owner (GHCR validates the
+    # token, not the spelling of the user).
+    if [ -n "${GHCR_TOKEN:-}" ] && [ -z "${GHCR_USER:-}" ]; then
+        if [ "$HAVE_GH" = "1" ]; then
+            GHCR_USER="$(gh api user -q .login 2>/dev/null || true)"
+            [ -n "$GHCR_USER" ] || GHCR_USER="$(gh auth status -h github.com 2>&1 | sed -n 's/.*\(account\|as\) \([A-Za-z0-9-]*\).*/\2/p' | head -n1)"
+        fi
+        [ -n "$GHCR_USER" ] || GHCR_USER="${IMAGE%%/*}"
+    fi
     if [ -n "${GHCR_TOKEN:-}" ]; then
-        [ -n "${GHCR_USER:-}" ] || die "GHCR_TOKEN is set but GHCR_USER is not"
-        log "Logging in to $REGISTRY as $GHCR_USER..."
+        log "Logging in to $REGISTRY as $GHCR_USER (token from $TOKEN_SOURCE)..."
         printf '%s' "$GHCR_TOKEN" | docker login "$REGISTRY" -u "$GHCR_USER" --password-stdin >/dev/null \
             || die "login to $REGISTRY failed - the token needs the write:packages scope"
     else
