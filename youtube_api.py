@@ -166,21 +166,127 @@ class YouTubeClient:
     @staticmethod
     def _broadcast_record(b, state):
         cd = b.get("contentDetails", {}) or {}
+        sn = b.get("snippet", {}) or {}
         monitor = (cd.get("monitorStream") or {}).get("enableMonitorStream")
+        thumbs = sn.get("thumbnails") or {}
+        thumb = None
+        for size in ("maxres", "standard", "high", "medium", "default"):
+            if thumbs.get(size, {}).get("url"):
+                thumb = thumbs[size]["url"]
+                break
         return {
             "id": b["id"],
-            "title": b.get("snippet", {}).get("title", ""),
+            "title": sn.get("title", ""),
+            "description": sn.get("description", ""),
             "privacy": b.get("status", {}).get("privacyStatus", ""),
             "lifecycle": b.get("status", {}).get("lifeCycleStatus", ""),
             "state": state,
             "watch_url": f"https://www.youtube.com/watch?v={b['id']}",
+            "scheduled_start": sn.get("scheduledStartTime"),
+            "actual_start": sn.get("actualStartTime"),
+            "actual_end": sn.get("actualEndTime"),
+            "thumbnail": thumb,
             # What "Go Live" needs to know: which stream feeds it, whether a
             # monitor (testing) stage sits before live, and the auto flags.
             "bound_stream_id": cd.get("boundStreamId"),
             "monitor_stream": bool(monitor) if monitor is not None else None,
             "auto_start": cd.get("enableAutoStart"),
             "auto_stop": cd.get("enableAutoStop"),
+            "dvr": cd.get("enableDvr"),
+            "latency": cd.get("latencyPreference"),
         }
+
+    def list_broadcasts(self, status, max_results=5):
+        """Broadcasts in one broadcastStatus bucket (active|upcoming|completed),
+        newest first as YouTube returns them."""
+        params = urlencode({"part": "id,status,snippet,contentDetails",
+                            "broadcastStatus": status, "broadcastType": "all",
+                            "maxResults": max_results})
+        result = self._request(f"{API_BASE}/liveBroadcasts?{params}")
+        return [self._broadcast_record(b, status) for b in (result.get("items") or [])]
+
+    def insert_broadcast(self, title, description="", privacy="public",
+                         auto_start=True, auto_stop=True, dvr=None, latency=None):
+        """Create a broadcast ready to go live now (50 quota units). Monitor
+        stream is disabled so 'live' is one transition away."""
+        from datetime import datetime, timezone
+        if privacy not in PRIVACY_CHOICES:
+            privacy = "public"
+        content = {"enableAutoStart": bool(auto_start), "enableAutoStop": bool(auto_stop),
+                   "monitorStream": {"enableMonitorStream": False}}
+        if dvr is not None:
+            content["enableDvr"] = bool(dvr)
+        if latency in ("normal", "low", "ultraLow"):
+            content["latencyPreference"] = latency
+        body = json.dumps({
+            "snippet": {"title": title[:100],
+                        "description": description[:5000],
+                        "scheduledStartTime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+            "contentDetails": content,
+        }).encode()
+        result = self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'part': 'snippet,status,contentDetails'})}",
+                               data=body, method="POST", timeout=20)
+        return self._broadcast_record(result, "upcoming")
+
+    def bind_broadcast(self, broadcast_id, stream_id):
+        """Attach a stream to a broadcast (50 quota units) - what the key
+        dropdown in Studio does."""
+        params = urlencode({"id": broadcast_id, "streamId": stream_id, "part": "id,status,snippet,contentDetails"})
+        result = self._request(f"{API_BASE}/liveBroadcasts/bind?{params}", data=b"", method="POST", timeout=20)
+        return self._broadcast_record(result, "upcoming")
+
+    def set_thumbnail(self, video_id, image_bytes, content_type="image/jpeg"):
+        """thumbnails.set (50 quota units). Best effort - channels without
+        custom-thumbnail eligibility are refused by YouTube."""
+        token = self.access_token()
+        url = f"https://www.googleapis.com/upload/youtube/v3/thumbnails/set?{urlencode({'videoId': video_id})}"
+        req = Request(url, data=image_bytes, method="POST")
+        req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("Content-Type", content_type)
+        try:
+            with urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode())
+        except HTTPError as e:
+            kind, msg = self._classify(e.code, e.read().decode(errors="replace"))
+            self._fail(kind, msg)
+        except Exception as e:
+            self._fail("api_error", f"thumbnail upload failed: {e}")
+
+    def copy_thumbnail(self, from_url, to_video_id):
+        """Fetch a broadcast's thumbnail image and set it on another."""
+        req = Request(from_url, headers={"User-Agent": "VantageCam"})
+        with urlopen(req, timeout=20) as resp:
+            data = resp.read()
+            ctype = resp.headers.get("Content-Type", "image/jpeg").split(";")[0] or "image/jpeg"
+        if not data or len(data) > 2 * 1024 * 1024:
+            self._fail("api_error", "thumbnail image missing or over 2MB")
+        return self.set_thumbnail(to_video_id, data, ctype)
+
+    def list_streams(self):
+        """Every stream on the channel with its key masked (for diagnostics)."""
+        params = urlencode({"part": "id,snippet,cdn,status", "mine": "true", "maxResults": 50})
+        result = self._request(f"{API_BASE}/liveStreams?{params}")
+        out = []
+        for item in result.get("items") or []:
+            cdn = item.get("cdn", {}) or {}
+            name = (cdn.get("ingestionInfo", {}) or {}).get("streamName", "") or ""
+            status = item.get("status", {}) or {}
+            health = status.get("healthStatus", {}) or {}
+            out.append({
+                "id": item.get("id"),
+                "title": item.get("snippet", {}).get("title", ""),
+                "key_masked": (name[:4] + "…" + name[-4:]) if len(name) > 8 else "…",
+                "key": name,
+                "resolution": cdn.get("resolution"), "frame_rate": cdn.get("frameRate"),
+                "ingestion_type": cdn.get("ingestionType"),
+                "stream_status": status.get("streamStatus"),
+                "health": health.get("status"),
+                "is_default": item.get("snippet", {}).get("isDefaultStream"),
+                "reasons": [((cs.get("reason") or cs.get("description") or "")[:160])
+                            for cs in (health.get("configurationIssues") or [])][:5],
+            })
+        return out
 
     def get_broadcast(self, broadcast_id):
         """Fresh lifecycle/privacy for one broadcast, or None if it is gone."""
@@ -355,6 +461,81 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
     return data
 
 
+GO_LIVE_LIFECYCLES = ("ready", "created", "testing", "testStarting")
+
+
+def go_live_assessment(broadcast, ingest):
+    """Can the watchdog press Go Live on this broadcast with this ingest?
+
+    Returns (verdict, reason) where verdict is one of:
+        'go_live'      - transition it now
+        'rebind'       - the broadcast is bound to another stream; bind ours first
+        'starting'     - YouTube is already starting it; hands off
+        'no_broadcast' - nothing to transition (create one or cold-restart)
+        'no_ingest'    - YouTube is not receiving our stream
+        'wrong_state'  - the broadcast is in a state Go Live does not apply to
+    Shared by the watchdog (decision) and the diagnostics page (explanation),
+    so what the operator reads is exactly what the watchdog does.
+    """
+    ingest = ingest or {}
+    receiving = ingest.get("health") in INGEST_RECEIVING or ingest.get("stream_status") == "active"
+    if not receiving:
+        return "no_ingest", (f"YouTube reports our stream as {ingest.get('stream_status') or 'unknown'}/"
+                             f"{ingest.get('health') or 'no health'} - nothing to go live with")
+    if not broadcast:
+        return "no_broadcast", "YouTube has no active or upcoming broadcast on this channel"
+    lc = broadcast.get("lifecycle")
+    if broadcast.get("state") == "active" or lc in ("live", "liveStarting"):
+        return "starting" if lc == "liveStarting" else "wrong_state", f"broadcast is already {lc}"
+    if lc not in GO_LIVE_LIFECYCLES:
+        return "wrong_state", f"broadcast '{broadcast.get('title', '')}' is {lc}, which Go Live does not apply to"
+    bound = broadcast.get("bound_stream_id")
+    ours = ingest.get("id")
+    if bound and ours and bound != ours:
+        return "rebind", (f"broadcast '{broadcast.get('title', '')}' is bound to stream {bound}, "
+                          f"not to ours ({ours})")
+    return "go_live", (f"broadcast '{broadcast.get('title', '')}' is {lc} and bound to our stream; "
+                       f"ingest {ingest.get('stream_status')}/{ingest.get('health')}")
+
+
+def diagnostics(stream_key=None, on_error=None):
+    """Everything YouTube knows about this channel's live setup, plus the
+    watchdog's verdict on it. 4 quota units. Never raises."""
+    out = {"at": time.time(), "configured": False, "available": False, "note": "",
+           "streams": [], "our_stream": None, "active": [], "upcoming": [], "completed": [],
+           "verdict": None, "reason": ""}
+    yt = client(on_error=on_error)
+    out["configured"] = yt.configured
+    if not yt.configured:
+        out["note"] = "YouTube API credentials are not set."
+        return out
+    try:
+        streams = yt.list_streams()
+        for st in streams:
+            if stream_key and st.pop("key", None) == stream_key:
+                st["is_ours"] = True
+                out["our_stream"] = st
+            else:
+                st.pop("key", None)
+                st["is_ours"] = False
+        out["streams"] = streams
+        out["active"] = yt.list_broadcasts("active", 3)
+        out["upcoming"] = yt.list_broadcasts("upcoming", 5)
+        out["completed"] = yt.list_broadcasts("completed", 3)
+        out["available"] = True
+    except YouTubeError as e:
+        out["note"] = e.message
+        return out
+    if stream_key and out["our_stream"] is None:
+        out["note"] = "The configured stream key does not belong to any stream on this channel."
+    current = (out["active"] or out["upcoming"] or [None])[0]
+    verdict, reason = go_live_assessment(current, out["our_stream"] or {})
+    if current and current.get("state") == "active" and current.get("lifecycle") == "live":
+        verdict, reason = "live", f"'{current.get('title', '')}' is live"
+    out["verdict"], out["reason"] = verdict, reason
+    return out
+
+
 _default_client = None
 _default_lock = threading.Lock()
 
@@ -368,3 +549,12 @@ def client(on_error=None):
         elif on_error is not None:
             _default_client.on_error = on_error
         return _default_client
+
+
+if __name__ == "__main__":
+    import sys
+    key = os.getenv("YOUTUBE_KEY", "")
+    if len(sys.argv) > 1 and sys.argv[1] == "diag":
+        print(json.dumps(diagnostics(stream_key=key), indent=2))
+    else:
+        print(json.dumps(snapshot(stream_key=key, max_age=0), indent=2))

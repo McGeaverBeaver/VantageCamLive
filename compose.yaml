@@ -189,6 +189,12 @@ services:
       # receives the stream, but sits on "Preparing stream"
       # - WATCHDOG_GO_LIVE=true
       # - WATCHDOG_GO_LIVE_ATTEMPTS=2
+      # Bind our stream to Studio's broadcast if it sits on another key, and
+      # create a broadcast ourselves when YouTube will not after a cold restart
+      # - WATCHDOG_REBIND=true
+      # - WATCHDOG_CREATE_BROADCAST=true
+      # - YOUTUBE_BROADCAST_TITLE=
+      # - YOUTUBE_BROADCAST_DESCRIPTION=
       # - WATCHDOG_COLD_RESTART_INTERVAL=600
 
       # Seconds to wait for YouTube to show "live" after restart

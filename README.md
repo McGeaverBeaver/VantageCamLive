@@ -105,6 +105,20 @@ only cure was Stop → wait → Start.* The causes were in the recovery logic, n
   broadcast bound to the stream, is receiving it (health good), and still does not start it, the
   watchdog transitions the broadcast to live through the API (`liveBroadcasts.transition`), which is
   exactly the Studio button, up to `WATCHDOG_GO_LIVE_ATTEMPTS` times per episode.
+- **If YouTube still will not create a broadcast, VantageCam creates one.** When the stream is
+  being received, a cold restart has already failed, and the channel has no broadcast at all, the
+  watchdog inserts a broadcast (title, description, DVR and latency copied from the channel's last
+  one, or `YOUTUBE_BROADCAST_TITLE` / `YOUTUBE_BROADCAST_DESCRIPTION`; thumbnail copied when
+  YouTube allows), binds the stream to it and takes it live. If Studio's broadcast is bound to a
+  *different* stream key than the one VantageCam publishes to, the watchdog binds ours to it
+  first. `WATCHDOG_CREATE_BROADCAST=false` / `WATCHDOG_REBIND=false` turn these off.
+- **Diagnostics → YouTube Broadcast State** shows every stream on the channel (which one is
+  VantageCam's, its status and health), the active, upcoming and recent broadcasts with their
+  lifecycle, bound stream and auto-start flags, and the exact verdict the watchdog would reach.
+  The Watchdog card on the dashboard shows that verdict live.
+- **Each failed cold restart waits longer** (45 s → 90 s → 180 s → 300 s after YouTube reports
+  the stream inactive): operators report that a longer stop is what finally makes YouTube start
+  a new broadcast.
 - **"Receiving but not live" with no broadcast is fixed the way you used to fix it by hand.** After a dropped
   connection the encoder reconnects within seconds, YouTube re-attaches the data to the
   broadcast that already ended, and auto-start never fires because it only triggers on an
@@ -1276,6 +1290,11 @@ no key there is no broadcast to watch.
 | `WATCHDOG_COLD_RESTART_MARGIN` | `45` | Cold restart: extra seconds after YouTube reports inactive, before relaunching |
 | `WATCHDOG_GO_LIVE` | `true` | Press Go Live through the API when a bound broadcast is ready and receiving but not started |
 | `WATCHDOG_GO_LIVE_ATTEMPTS` | `2` | Go Live attempts per episode before falling back to a cold restart |
+| `WATCHDOG_REBIND` | `true` | Bind our stream to the channel's upcoming broadcast when it sits on another stream key |
+| `WATCHDOG_CREATE_BROADCAST` | `true` | Create a broadcast through the API when YouTube is receiving us, a cold restart failed and no broadcast exists |
+| `YOUTUBE_BROADCAST_TITLE` | - | Title for broadcasts VantageCam creates (default: copied from the channel's last broadcast) |
+| `YOUTUBE_BROADCAST_DESCRIPTION` | - | Description for broadcasts VantageCam creates (default: copied from the last broadcast) |
+| `WATCHDOG_COLD_RESTART_MAX_MARGIN` | `300` | Cap for the doubling post-inactive wait across cold restarts in one episode |
 | `WATCHDOG_COLD_RESTART_INTERVAL` | `600` | How often a cold restart is retried while YouTube receives the stream but nothing is live |
 | `WATCHDOG_CHECK_INTERVAL` | `30` | Check interval (seconds) |
 | `WATCHDOG_INITIAL_DELAY` | `10` | Initial backoff delay, doubling each failure |

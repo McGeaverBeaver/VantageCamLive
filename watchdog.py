@@ -104,6 +104,20 @@ COLD_RESTART_INTERVAL = int(os.getenv("WATCHDOG_COLD_RESTART_INTERVAL", "600"))
 # per episode) before a cold restart is considered.
 GO_LIVE_ENABLED = os.getenv("WATCHDOG_GO_LIVE", "true").lower() == "true"
 GO_LIVE_MAX_ATTEMPTS = int(os.getenv("WATCHDOG_GO_LIVE_ATTEMPTS", "2"))
+# Bind the upcoming broadcast to our stream when Studio has it on another key
+REBIND_ENABLED = os.getenv("WATCHDOG_REBIND", "true").lower() == "true"
+# When YouTube is receiving us, a cold restart has already failed and there
+# is still no broadcast at all, create one ourselves (title/description copied
+# from the channel's last broadcast, or YOUTUBE_BROADCAST_TITLE/DESCRIPTION),
+# bind our stream to it and transition it live. This is the fully API-driven
+# path that does not depend on Studio's auto-create at all.
+CREATE_BROADCAST_ENABLED = os.getenv("WATCHDOG_CREATE_BROADCAST", "true").lower() == "true"
+BROADCAST_TITLE = os.getenv("YOUTUBE_BROADCAST_TITLE", "")
+BROADCAST_DESCRIPTION = os.getenv("YOUTUBE_BROADCAST_DESCRIPTION", "")
+# Each failed cold restart in an episode doubles the silence after YouTube
+# reports the stream inactive (45 -> 90 -> 180 -> 300s): operators report
+# that a longer stop is what finally makes YouTube start a new broadcast.
+COLD_RESTART_MAX_MARGIN = int(os.getenv("WATCHDOG_COLD_RESTART_MAX_MARGIN", "300"))
 
 # The stream key, to look up YouTube's ingest health for OUR stream
 YOUTUBE_KEY = os.getenv("YOUTUBE_KEY", "")
@@ -484,6 +498,15 @@ def alert_credential_error(error_type, details):
                 f'```{details}```'
             )
         },
+        'broadcast_created': {
+            'title': '[INFO] Created A Broadcast Through The API',
+            'message': (
+                '**YouTube was receiving the stream but had no broadcast for it, and a cold restart '
+                'did not make it create one.**\n\n'
+                'The watchdog created a broadcast itself, bound the stream to it and is taking it live.\n\n'
+                f'```{details}```'
+            )
+        },
         'cold_restart': {
             'title': '[INFO] Cold Restart - Waiting For YouTube To Release The Stream',
             'message': (
@@ -513,7 +536,7 @@ def alert_credential_error(error_type, details):
     })
 
     # Use green color for recovery, red for errors, orange for warnings
-    color = 65280 if 'recovered' in error_type else (16776960 if 'scope' in error_type or error_type in ('stream_offline', 'cold_restart', 'go_live') else 16711680)
+    color = 65280 if 'recovered' in error_type else (16776960 if 'scope' in error_type or error_type in ('stream_offline', 'cold_restart', 'go_live', 'broadcast_created') else 16711680)
 
     send_discord_alert(msg['title'], msg['message'], color=color)
 
@@ -540,6 +563,9 @@ class WatchdogState:
         self.last_cold_restart = None
         self.go_live_attempts = 0    # in the current not-live episode
         self.last_go_live = None
+        self.created_broadcasts = 0  # this process
+        self.created_this_episode = 0
+        self.last_assessment = ""    # why Go Live did / did not apply
         self.load()
 
     def load(self):
@@ -586,6 +612,8 @@ class WatchdogState:
                 'last_cold_restart': self.last_cold_restart,
                 'go_live_attempts': self.go_live_attempts,
                 'last_go_live': self.last_go_live,
+                'created_broadcasts': self.created_broadcasts,
+                'last_assessment': self.last_assessment,
             }
             with open(WATCHDOG_STATE_FILE, 'w') as f:
                 json.dump(data, f)
@@ -1247,6 +1275,76 @@ def go_live(broadcast, ingest):
         return False
 
 
+def create_broadcast(ingest):
+    """Create a broadcast, bind our stream to it, and hand it to go_live().
+    Returns the new broadcast record, or None."""
+    import youtube_api
+    yt = youtube_api.client()
+    title, description, privacy, dvr, latency = BROADCAST_TITLE, BROADCAST_DESCRIPTION, HEALTHY_VISIBILITY, None, None
+    template = None
+    try:
+        for status in ("upcoming", "completed"):
+            items = yt.list_broadcasts(status, 3)
+            if items:
+                template = items[0]
+                break
+    except youtube_api.YouTubeError as e:
+        logger.warning(f"Could not read a template broadcast: {e.message}")
+    if template:
+        title = title or template.get("title") or ""
+        description = description or template.get("description") or ""
+        dvr, latency = template.get("dvr"), template.get("latency")
+        if template.get("privacy") in youtube_api.PRIVACY_CHOICES and not AUTO_VISIBILITY_ENABLED:
+            privacy = template["privacy"]
+    if not title:
+        title = "Live stream"
+    logger.info("=" * 50)
+    logger.info(f"CREATE BROADCAST: '{title}' ({privacy}), bound to stream {ingest.get('id')}"
+                + (f", modelled on '{template.get('title', '')}'" if template else ""))
+    logger.info("=" * 50)
+    try:
+        b = yt.insert_broadcast(title, description, privacy, dvr=dvr, latency=latency)
+        logger.info(f"Created broadcast {b['id']} ({b.get('lifecycle')})")
+        if ingest.get("id"):
+            b = yt.bind_broadcast(b["id"], ingest["id"])
+            logger.info(f"Bound stream {ingest['id']} - lifecycle {b.get('lifecycle')}")
+        record_event("watchdog", f"Created broadcast '{title}' through the API and bound the stream", "warn")
+        alert_credential_error('broadcast_created', f"'{title}' ({privacy}) - {b.get('watch_url')}")
+        state.created_broadcasts += 1
+        state.created_this_episode += 1
+        state.save()
+    except youtube_api.YouTubeError as e:
+        state.created_this_episode += 1      # a refusal counts too - do not hammer insert
+        state.save()
+        logger.error(f"Creating/binding a broadcast failed: {e.message}")
+        record_event("watchdog", f"Creating a broadcast through the API failed: {e.message}", "error")
+        return None
+    if template and template.get("thumbnail"):
+        try:
+            yt.copy_thumbnail(template["thumbnail"], b["id"])
+            logger.info("Copied the previous broadcast's thumbnail")
+        except Exception as e:
+            logger.info(f"Thumbnail not copied ({getattr(e, 'message', e)}) - YouTube will use a frame")
+    youtube_api.invalidate_snapshot()
+    return b
+
+
+def rebind_broadcast(broadcast, ingest):
+    import youtube_api
+    yt = youtube_api.client()
+    try:
+        b = yt.bind_broadcast(broadcast["id"], ingest["id"])
+        logger.info(f"Rebound '{b.get('title', '')}' from stream {broadcast.get('bound_stream_id')} "
+                    f"to ours ({ingest['id']}) - lifecycle {b.get('lifecycle')}")
+        record_event("watchdog", f"Bound our stream to '{b.get('title', '')}' (was on another stream key)", "warn")
+        youtube_api.invalidate_snapshot()
+        return b
+    except youtube_api.YouTubeError as e:
+        logger.warning(f"Rebinding the broadcast failed: {e.message}")
+        record_event("watchdog", f"Binding our stream to the broadcast failed: {e.message}", "error")
+        return None
+
+
 def cold_restart(reason):
     """Stop the encoder, wait until YouTube reports the stream inactive, then
     let start.sh relaunch it. Returns True when a relaunch was released.
@@ -1265,8 +1363,10 @@ def cold_restart(reason):
 
     logger.info("=" * 50)
     logger.info(f"COLD RESTART: {reason}")
+    margin = min(COLD_RESTART_MAX_MARGIN, COLD_RESTART_MARGIN * (2 ** min(state.cold_restarts, 6)))
     logger.info(f"Stopping the encoder and waiting up to {COLD_RESTART_MAX_GAP}s for YouTube "
-                f"to report the stream inactive, then {COLD_RESTART_MARGIN}s more")
+                f"to report the stream inactive, then {margin}s more "
+                f"(cold restart #{state.cold_restarts + 1} this episode)")
     logger.info("=" * 50)
     record_event("watchdog", f"Cold restart: {reason}", "warn")
     alert_credential_error('cold_restart', reason)
@@ -1279,7 +1379,7 @@ def cold_restart(reason):
     # Hold the supervisor until released below (or until the cap expires)
     try:
         with open(RESTART_HOLD_FILE, 'w') as f:
-            f.write(str(int(time.time() + COLD_RESTART_MAX_GAP + COLD_RESTART_MARGIN + 30)))
+            f.write(str(int(time.time() + COLD_RESTART_MAX_GAP + margin + 30)))
     except OSError as e:
         logger.warning(f"Could not write restart hold file: {e}")
     stop_ffmpeg_gracefully()
@@ -1315,7 +1415,8 @@ def cold_restart(reason):
     if not released:
         logger.warning(f"Cold restart: YouTube never reported the stream inactive within "
                        f"{COLD_RESTART_MAX_GAP}s - relaunching anyway")
-    if not interruptible_sleep(COLD_RESTART_MARGIN):
+    logger.info(f"Cold restart: holding the encoder down {margin}s more so YouTube fully releases the stream")
+    if not interruptible_sleep(margin):
         return False
     try:
         os.remove(RESTART_HOLD_FILE)
@@ -1540,7 +1641,15 @@ def run_watchdog():
     logger.info(f"Offline grace before recovery: {OFFLINE_GRACE}s")
     logger.info(f"Max futile recoveries before standing by: {MAX_RECOVERIES}")
     logger.info(f"Cold restart: wait up to {COLD_RESTART_MAX_GAP}s for YouTube to release the stream, "
-                f"+{COLD_RESTART_MARGIN}s; retried every {COLD_RESTART_INTERVAL}s while not live")
+                f"+{COLD_RESTART_MARGIN}s doubling per attempt up to {COLD_RESTART_MAX_MARGIN}s; "
+                f"retried every {COLD_RESTART_INTERVAL}s while not live")
+    logger.info(f"Go Live via API: {'on' if GO_LIVE_ENABLED else 'off'} ({GO_LIVE_MAX_ATTEMPTS} attempts); "
+                f"rebind: {'on' if REBIND_ENABLED else 'off'}; create broadcast: "
+                f"{'on' if CREATE_BROADCAST_ENABLED else 'off'}")
+    if VERIFICATION_TIMEOUT < 300:
+        logger.warning(f"WATCHDOG_VERIFICATION_TIMEOUT={VERIFICATION_TIMEOUT}s is shorter than the time "
+                       f"YouTube can take to start a broadcast - recoveries may be judged failed too early. "
+                       f"300s is recommended (remove the variable to use the default).")
     logger.info(f"RTSP health check: {'Enabled' if RTSP_CHECK_ENABLED else 'Disabled'}")
     logger.info(f"Verbose logging: {'Enabled' if VERBOSE_LOGGING else 'Disabled'}")
     logger.info("=" * 50)
@@ -1596,6 +1705,7 @@ def run_watchdog():
         state.cold_restarts = 0
         state.last_cold_restart = None
         state.go_live_attempts = 0
+        state.created_this_episode = 0
 
     while True:
         try:
@@ -1650,6 +1760,7 @@ def run_watchdog():
                 state.standby = None
                 state.cold_restarts = 0
                 state.go_live_attempts = 0
+                state.created_this_episode = 0
 
                 if state.attempt == 0:
                     state.reset_backoff()  # Refresh last_healthy timestamp
@@ -1715,18 +1826,29 @@ def run_watchdog():
                     detail = (f"Offline for {offline_for}s while YouTube reports the ingest as '{health}'"
                               + (f" ({', '.join(reasons)})" if reasons else "")
                               + f". Encoder running: {get_ffmpeg_pid() is not None}.")
-                    b = snap.get("broadcast") or {}
+                    import youtube_api
+                    b = snap.get("broadcast") or None
                     ingest = snap.get("ingest") or {}
-                    # An upcoming broadcast fed by OUR stream that YouTube is
-                    # receiving but not starting ("Preparing stream" in
-                    # Studio): press Go Live for it before anything drastic.
-                    can_go_live = (GO_LIVE_ENABLED and b and b.get("state") == "upcoming"
-                                   and b.get("lifecycle") in ("ready", "created", "testing", "testStarting")
-                                   and ingest.get("stream_status") == "active"
-                                   and (not b.get("bound_stream_id") or not ingest.get("id")
-                                        or b.get("bound_stream_id") == ingest.get("id")))
+                    verdict, why = youtube_api.go_live_assessment(b, ingest)
+                    state.last_assessment = f"{verdict}: {why}"
+                    logger.info(f"Go Live assessment: {verdict} - {why}")
                     due = (state.last_cold_restart is None
                            or now - state.last_cold_restart >= COLD_RESTART_INTERVAL)
+                    # The broadcast Studio keeps is on another stream key:
+                    # bind ours to it, then it is an ordinary Go Live.
+                    if verdict == "rebind" and REBIND_ENABLED and not is_fallback_mode():
+                        nb = rebind_broadcast(b, ingest)
+                        if nb:
+                            b, verdict = nb, "go_live"
+                    # No broadcast at all and YouTube did not create one even
+                    # after a cold restart: make one and take it live.
+                    elif (verdict == "no_broadcast" and CREATE_BROADCAST_ENABLED and ingest.get("id")
+                          and state.cold_restarts >= 1 and state.created_this_episode < 2
+                          and not is_fallback_mode()):
+                        nb = create_broadcast(ingest)
+                        if nb:
+                            b, verdict = nb, "go_live"
+                    can_go_live = GO_LIVE_ENABLED and verdict == "go_live"
                     if can_go_live and state.go_live_attempts < GO_LIVE_MAX_ATTEMPTS and not is_fallback_mode():
                         state.go_live_attempts += 1
                         if state.standby:
@@ -1781,8 +1903,8 @@ def run_watchdog():
                     else:
                         wait_left = int(COLD_RESTART_INTERVAL - (now - (state.last_cold_restart or now)))
                         enter_standby('broadcast_not_live',
-                                      detail + f" Go Live attempts: {state.go_live_attempts}; cold restart "
-                                      f"#{state.cold_restarts} did not help; next one in "
+                                      detail + f" Assessment: {why}. Go Live attempts: {state.go_live_attempts}; "
+                                      f"cold restart #{state.cold_restarts} did not help; next one in "
                                       f"{max(0, wait_left) // 60} min unless Studio is fixed first.")
 
                 elif state.failed_recoveries >= MAX_RECOVERIES and encoder_locally_healthy():

@@ -831,6 +831,13 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
       </div>
       <div class="panel-body"><div id="ingestResult" class="muted">Not run yet.</div></div>
     </div>
+    <div class="panel">
+      <div class="panel-head">
+        <button id="btnYtDiag" class="primary">&#9654; YouTube Broadcast State</button>
+        <span class="spacer"></span><span class="muted">what the YouTube API reports for this channel, and what the watchdog would do about it (4 quota units)</span>
+      </div>
+      <div class="panel-body"><div id="ytDiagResult" class="muted">Not run yet.</div></div>
+    </div>
   </section>
 
   <!-- ============ LOGS ============ -->
@@ -1106,6 +1113,7 @@ function renderStatus(s) {
     ["Verdict", wdVerdict],
     ["YouTube ingest", ws.ingest_health ? esc(ws.ingest_health) : "—"],
     ["Failed recoveries", ws.failed_recoveries != null ? ws.failed_recoveries : "—"],
+    ["Go Live check", ws.last_assessment ? esc(ws.last_assessment) : "—"],
     ["Go Live via API", ws.go_live_attempts ? ws.go_live_attempts + (ws.last_go_live ? " (last " + new Date(ws.last_go_live * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")" : "") : "0"],
     ["Cold restarts", ws.cold_restarts ? ws.cold_restarts + (ws.last_cold_restart ? " (last " + new Date(ws.last_cold_restart * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")" : "") : "0"],
     ["Total restarts", ws.total_restarts != null ? ws.total_restarts : "—"],
@@ -1322,6 +1330,49 @@ $("btnWeatherRefresh").addEventListener("click", async () => {
 });
 
 // ---------- diagnostics ----------
+$("btnYtDiag").addEventListener("click", async () => {
+  const el = $("ytDiagResult");
+  $("btnYtDiag").disabled = true;
+  el.innerHTML = "Asking YouTube …";
+  try {
+    const r = await api("/api/youtube/diag");
+    if (r.error) { el.innerHTML = `<span class="bad">${esc(r.error)}</span>`; return; }
+    if (!r.configured) { el.innerHTML = `<span class="muted">${esc(r.note)}</span>`; return; }
+    if (!r.available) { el.innerHTML = `<span class="bad">YouTube API unavailable:</span> ${esc(r.note)}`; return; }
+    const verdictText = {
+      live: "A broadcast is live. Nothing to do.",
+      go_live: "The watchdog would press Go Live on this broadcast (it is ready and bound to our stream).",
+      rebind: "The channel's upcoming broadcast is bound to a different stream key than the one VantageCam publishes to. The watchdog binds our stream to it, then presses Go Live.",
+      starting: "YouTube is already starting the broadcast - hands off.",
+      no_broadcast: "YouTube has no broadcast for the stream. After a cold restart fails to make YouTube create one, the watchdog creates one itself, binds the stream and takes it live.",
+      no_ingest: "YouTube is not receiving the stream, so there is nothing to go live with - this is an encoder/network problem, not a broadcast problem.",
+      wrong_state: "The current broadcast is in a state Go Live does not apply to.",
+    };
+    const when = t => t ? esc(String(t).replace("T", " ").slice(0, 19)) : "—";
+    let html = `<div class="banner ${r.verdict === "live" ? "info" : "warn"}" style="margin-bottom:12px"><span class="bico">&#9432;</span><div>
+      <b>Verdict: ${esc(r.verdict || "?")}</b><p>${esc(r.reason || "")}<br>${esc(verdictText[r.verdict] || "")}</p></div></div>`;
+    if (r.note) html += `<p class="bad" style="margin-bottom:10px">${esc(r.note)}</p>`;
+    html += `<h3 style="margin:8px 0 6px;font-size:13px">Streams on the channel</h3><table class="kv">` + kv(
+      r.streams.map(st => [
+        (st.is_ours ? "<b>&#9654; " : "") + esc(st.title || "(untitled)") + (st.is_ours ? "</b> (VantageCam key)" : "") + (st.is_default ? " <span class=\"muted\">default</span>" : ""),
+        `key ${esc(st.key_masked)} · ${esc(st.ingestion_type || "")} · <b>${esc(st.stream_status || "?")}</b> / ${esc(st.health || "no health")}` +
+        (st.reasons && st.reasons.length ? ` <span class="muted">(${esc(st.reasons.join("; "))})</span>` : "") +
+        ` <span class="muted">${esc(st.id)}</span>`])) + `</table>`;
+    const bcast = (label, list) => {
+      if (!list || !list.length) return `<h3 style="margin:12px 0 6px;font-size:13px">${label}</h3><p class="muted">none</p>`;
+      return `<h3 style="margin:12px 0 6px;font-size:13px">${label}</h3><table class="kv">` + kv(list.map(b => [
+        `<a href="${esc(b.watch_url)}" target="_blank" rel="noopener">${esc(b.title || "(untitled)")}</a>`,
+        `<b>${esc(b.lifecycle)}</b> · ${esc(b.privacy)} · bound to ${b.bound_stream_id ? `<span class="${r.our_stream && b.bound_stream_id === r.our_stream.id ? "ok" : "bad"}">${esc(b.bound_stream_id)}</span>` : "<span class=\"bad\">no stream</span>"}` +
+        ` · auto-start ${b.auto_start ? "on" : "<span class=\"bad\">off</span>"} · auto-stop ${b.auto_stop ? "on" : "off"}` +
+        (b.monitor_stream ? " · monitor stream on" : "") +
+        `<br><span class="muted">scheduled ${when(b.scheduled_start)} · started ${when(b.actual_start)} · ended ${when(b.actual_end)}</span>`])) + `</table>`;
+    };
+    html += bcast("Active broadcasts", r.active) + bcast("Upcoming broadcasts", r.upcoming) + bcast("Recently completed", r.completed);
+    el.innerHTML = html;
+  } catch (e) { el.innerHTML = `<span class="bad">Failed: ${esc(e.message)}</span>`; }
+  finally { $("btnYtDiag").disabled = false; }
+});
+
 $("btnIngestCheck").addEventListener("click", async () => {
   const el = $("ingestResult");
   $("btnIngestCheck").disabled = true;

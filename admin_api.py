@@ -1578,6 +1578,13 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json({"events": events.read(limit)})
         elif path == "/api/youtube/broadcast":
             self.send_json(youtube_broadcast_info(force=True))
+        elif path == "/api/youtube/diag":
+            # Everything YouTube knows about the channel's live setup, plus
+            # the watchdog's verdict - for the Diagnostics page and support.
+            try:
+                self.send_json(youtube_api.diagnostics(stream_key=YOUTUBE_KEY))
+            except Exception as e:
+                self.send_json({"error": f"diagnostics failed: {e}"}, 500)
         elif path == "/api/scenes":
             self.send_json(scene_payload())
         elif path == "/api/schedule":
