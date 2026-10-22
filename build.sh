@@ -160,8 +160,15 @@ if [ "$PUSH" = "1" ]; then
     fi
     if [ -z "${GHCR_TOKEN:-}" ] && command -v gh >/dev/null && gh auth status -h github.com >/dev/null 2>&1; then
         GHCR_TOKEN="$(gh auth token -h github.com 2>/dev/null || true)"
-        GHCR_USER="${GHCR_USER:-$(gh api user -q .login 2>/dev/null || true)}"
-        [ -n "$GHCR_TOKEN" ] && [ -n "$GHCR_USER" ] && log "Using the GitHub CLI login ($GHCR_USER) for $REGISTRY"
+        if [ -z "${GHCR_USER:-}" ]; then
+            # The login name: from the API, else from `gh auth status`
+            # ("account NAME" / "as NAME"), else the image owner - GHCR
+            # validates the token, not the spelling of the user.
+            GHCR_USER="$(gh api user -q .login 2>/dev/null || true)"
+            [ -n "$GHCR_USER" ] || GHCR_USER="$(gh auth status -h github.com 2>&1 | sed -n 's/.*\(account\|as\) \([A-Za-z0-9-]*\).*/\2/p' | head -n1)"
+            [ -n "$GHCR_USER" ] || GHCR_USER="${IMAGE%%/*}"
+        fi
+        [ -n "$GHCR_TOKEN" ] && log "Using the GitHub CLI login ($GHCR_USER) for $REGISTRY"
         if [ -n "$GHCR_TOKEN" ] && ! gh auth status -h github.com 2>&1 | grep -q 'write:packages'; then
             warn "the gh login has no write:packages scope - run: gh auth refresh -h github.com -s write:packages"
         fi
