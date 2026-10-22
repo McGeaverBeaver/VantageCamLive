@@ -42,6 +42,7 @@ BUILDER_NAME="${BUILDER_NAME:-vantagecam}"
 ENV_FILE="${VANTAGECAM_BUILD_ENV:-$HOME/.config/vantagecam/build.env}"
 
 PULL=0 PUSH=1 WANT_ARM64="" ALLOW_DIRTY=0 NO_CACHE=0 VERSION_TAG=""
+ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
         --pull) PULL=1 ;;
@@ -73,7 +74,15 @@ docker buildx version >/dev/null 2>&1 || die "docker buildx is missing: apt inst
 # --- source state --------------------------------------------------------------
 if [ "$PULL" = "1" ]; then
     log "Pulling the latest commits (fast-forward only)..."
+    BEFORE="$(git rev-parse HEAD)"
     git pull --ff-only
+    if ! git diff --quiet "$BEFORE" HEAD -- build.sh; then
+        # The pull changed this very script: a running bash keeps executing
+        # the old code, so start over with the new one (minus --pull).
+        log "build.sh itself was updated - restarting with the new version..."
+        ARGS=(); for a in "${ORIG_ARGS[@]}"; do [ "$a" = "--pull" ] || ARGS+=("$a"); done
+        exec "$0" "${ARGS[@]}"
+    fi
 fi
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 SHA="$(git rev-parse HEAD)"
