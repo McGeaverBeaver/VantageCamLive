@@ -1338,6 +1338,7 @@ no key there is no broadcast to watch.
 | `WATCHDOG_COLD_RESTART_MARGIN` | `45` | Cold restart: extra seconds after YouTube reports inactive, before relaunching |
 | `WATCHDOG_GO_LIVE` | `true` | Press Go Live through the API when a bound broadcast is ready and receiving but not started |
 | `WATCHDOG_GO_LIVE_ATTEMPTS` | `2` | Go Live attempts per episode before falling back to a cold restart |
+| `WATCHDOG_GO_LIVE_READY_SECONDS` | `60` | How long YouTube may park a bound broadcast at "ready" ("Preparing stream") before Go Live is pressed, grace periods notwithstanding |
 | `WATCHDOG_REBIND` | `true` | Bind our stream to the channel's upcoming broadcast when it sits on another stream key |
 | `WATCHDOG_CREATE_BROADCAST` | `true` | Create a broadcast through the API when YouTube is receiving us, a cold restart failed and no broadcast exists |
 | `YOUTUBE_BROADCAST_TITLE` | - | Title for broadcasts VantageCam creates (default: copied from the channel's last broadcast) |

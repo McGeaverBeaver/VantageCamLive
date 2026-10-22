@@ -104,6 +104,9 @@ COLD_RESTART_INTERVAL = int(os.getenv("WATCHDOG_COLD_RESTART_INTERVAL", "600"))
 # per episode) before a cold restart is considered.
 GO_LIVE_ENABLED = os.getenv("WATCHDOG_GO_LIVE", "true").lower() == "true"
 GO_LIVE_MAX_ATTEMPTS = int(os.getenv("WATCHDOG_GO_LIVE_ATTEMPTS", "2"))
+# How long a broadcast may sit at "ready" with our ingest healthy before the
+# watchdog presses Go Live instead of hoping auto-start will
+GO_LIVE_READY_SECONDS = int(os.getenv("WATCHDOG_GO_LIVE_READY_SECONDS", "60"))
 # Bind the upcoming broadcast to our stream when Studio has it on another key
 REBIND_ENABLED = os.getenv("WATCHDOG_REBIND", "true").lower() == "true"
 # When YouTube is receiving us, a cold restart has already failed and there
@@ -565,6 +568,7 @@ class WatchdogState:
         self.last_go_live = None
         self.created_broadcasts = 0  # this process
         self.created_this_episode = 0
+        self.ready_since = None      # when YouTube parked a bound broadcast at "ready"
         self.last_assessment = ""    # why Go Live did / did not apply
         self.load()
 
@@ -1460,6 +1464,20 @@ def verify_stream_recovery():
             stable_count = 0  # Reset if not live
             logger.info(f"Stream status: {status} ({int(time.time() - started)}s into verification, "
                         f"ingest: {state.ingest_health or 'n/a'})")
+            # YouTube created the broadcast but parks it at "ready"
+            # ("Preparing stream"): once it has sat there for a minute it is
+            # not going to start by itself - hand it to Go Live right away
+            # instead of waiting out the window and the offline grace.
+            if snap and GO_LIVE_ENABLED and not is_paused():
+                verdict, why = __import__("youtube_api").go_live_assessment(snap.get("broadcast"), snap.get("ingest"))
+                if verdict in ("go_live", "rebind"):
+                    state.ready_since = state.ready_since or time.time()
+                    if time.time() - state.ready_since >= GO_LIVE_READY_SECONDS:
+                        logger.info(f"Broadcast is ready but YouTube is not starting it ({why}) - "
+                                    f"leaving verification early for Go Live")
+                        return "go_live"
+                else:
+                    state.ready_since = None
 
         if not interruptible_sleep(VERIFICATION_POLL):
             logger.info("Operator stopped the broadcast - verification abandoned")
@@ -1706,6 +1724,7 @@ def run_watchdog():
         state.last_cold_restart = None
         state.go_live_attempts = 0
         state.created_this_episode = 0
+        state.ready_since = None
 
     while True:
         try:
@@ -1761,6 +1780,7 @@ def run_watchdog():
                 state.cold_restarts = 0
                 state.go_live_attempts = 0
                 state.created_this_episode = 0
+                state.ready_since = None
 
                 if state.attempt == 0:
                     state.reset_backoff()  # Refresh last_healthy timestamp
@@ -1785,8 +1805,20 @@ def run_watchdog():
                     state.offline_since = now
                 age = encoder_age()
                 offline_for = int(now - state.offline_since)
+                # A broadcast YouTube created and then parked at "ready" with
+                # our ingest healthy is not going to start by itself. After
+                # GO_LIVE_READY_SECONDS of that, the grace periods no longer
+                # apply: it is time to press Go Live.
+                import youtube_api
+                verdict_now, _why_now = youtube_api.go_live_assessment((snap or {}).get("broadcast"),
+                                                                       (snap or {}).get("ingest"))
+                if verdict_now in ("go_live", "rebind") and health in ("good", "ok", "bad"):
+                    state.ready_since = state.ready_since or now
+                else:
+                    state.ready_since = None
+                ready_long = bool(state.ready_since) and (now - state.ready_since >= GO_LIVE_READY_SECONDS)
 
-                if age is not None and age < STARTUP_DELAY:
+                if age is not None and age < STARTUP_DELAY and not ready_long:
                     # Somebody (operator, supervisor, this watchdog) just
                     # started an encoder. YouTube needs minutes to create and
                     # auto-start a broadcast; judging it now kills it before
@@ -1806,9 +1838,10 @@ def run_watchdog():
                     state.offline_since = None
                     state.save()
 
-                elif consecutive_offline < 2 or offline_for < OFFLINE_GRACE:
+                elif (consecutive_offline < 2 or offline_for < OFFLINE_GRACE) and not ready_long:
                     logger.warning(f"Stream OFFLINE for {offline_for}s (grace {OFFLINE_GRACE}s, "
-                                   f"check {consecutive_offline}, ingest: {health or 'n/a'})")
+                                   f"check {consecutive_offline}, ingest: {health or 'n/a'}"
+                                   + (f", broadcast ready for {int(now - state.ready_since)}s" if state.ready_since else "") + ")")
                     state.save()
 
                 elif (snap or {}).get("broadcast") and (snap["broadcast"].get("lifecycle") == "liveStarting"):
@@ -1859,6 +1892,7 @@ def run_watchdog():
                             state.failed_recoveries = 0
                             state.cold_restarts = 0
                             state.go_live_attempts = 0
+                            state.ready_since = None
                             state.save()
                             logger.info("[OK] Go Live through the API brought the broadcast live")
                             record_event("watchdog_resume", "Go Live through the API brought the broadcast live", "success")
@@ -1878,12 +1912,14 @@ def run_watchdog():
                     elif due and not is_fallback_mode():
                         if state.standby:
                             state.standby = None
-                        if cold_restart(detail) and verify_stream_recovery():
+                        verify_result = cold_restart(detail) and verify_stream_recovery()
+                        if verify_result is True:
                             consecutive_offline = 0
                             state.offline_since = None
                             state.failed_recoveries = 0
                             state.cold_restarts = 0
                             state.go_live_attempts = 0
+                            state.ready_since = None
                             state.save()
                             logger.info("[OK] Cold restart brought the broadcast live")
                             record_event("watchdog_resume", "Cold restart brought the broadcast live", "success")
@@ -1900,6 +1936,7 @@ def run_watchdog():
                             state.save()
                             logger.warning("Cold restart did not bring a broadcast live - "
                                            "re-evaluating from scratch")
+
                     else:
                         wait_left = int(COLD_RESTART_INTERVAL - (now - (state.last_cold_restart or now)))
                         enter_standby('broadcast_not_live',
@@ -1930,7 +1967,8 @@ def run_watchdog():
                         alerted_offline = True
 
                     restarted = restart_stream()
-                    if restarted and verify_stream_recovery():
+                    verify_result = restarted and verify_stream_recovery()
+                    if verify_result is True:
                         consecutive_offline = 0
                         state.offline_since = None
                         state.failed_recoveries = 0
