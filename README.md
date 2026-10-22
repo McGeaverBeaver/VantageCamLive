@@ -28,6 +28,7 @@ Transform a standard security camera feed into a professional broadcast without 
 - [Docker Compose](#-docker-compose)
 - [Direct-to-YouTube Mode](#-direct-to-youtube-mode)
 - [Fallback Mode (BRB Screen)](#-fallback-mode-brb-screen)
+- [Building the Image](#-building-the-image)
 - [Self-Healing Watchdog](#-self-healing-watchdog)
 - [Discord Notifications](#-discord-notifications)
 - [YouTube API Setup Guide](#-youtube-api-setup-guide)
@@ -726,6 +727,47 @@ Create a folder on your host for persistent data. The container auto-creates sub
 2. Navigate to **Docker** → **Add Container**
 3. Select **VantageCamLive** from the Template dropdown
 4. Configure required variables and click **Apply**
+
+---
+
+## 🏗️ Building the Image
+
+Images are built and published from a self-hosted build box with `build.sh`; the GitHub
+Actions workflow is kept for manual runs only. The script does exactly what the workflow did:
+
+| Builds | Tags | When |
+|:-------|:-----|:-----|
+| linux/amd64 with the Intel VAAPI drivers | `<sha>`, `latest`, `X.Y.Z` + `X.Y` | `latest` only from `main`; semver only when HEAD carries a `vX.Y.Z` git tag (or `--tag`) |
+| linux/arm64 without Intel | `<sha>-arm64`, `latest-arm64` | from `main` or a version tag (`--arm64` forces it, `--amd64-only` skips it) |
+
+It also syntax-checks `start.sh` and every Python module first, refuses to publish from a tree
+with uncommitted changes, and keeps the build cache in the registry (`:buildcache-amd64` /
+`:buildcache-arm64`) in place of the Actions cache.
+
+**One-time setup on the build box** (Ubuntu):
+
+```bash
+sudo apt install -y git docker.io docker-buildx-plugin   # or Docker's own packages
+sudo usermod -aG docker "$USER" && newgrp docker
+git clone https://github.com/McGeaverBeaver/VantageCamLive.git /opt/VantageCamLive
+mkdir -p ~/.config/vantagecam && chmod 700 ~/.config/vantagecam
+printf 'GHCR_USER=your-github-username\nGHCR_TOKEN=ghp_...\n' > ~/.config/vantagecam/build.env
+chmod 600 ~/.config/vantagecam/build.env
+```
+
+The token is a classic personal access token with `write:packages` (which includes
+`read:packages`). With `--no-push` no token is needed at all.
+
+**Each release:**
+
+```bash
+cd /opt/VantageCamLive && ./build.sh --pull            # pull main, build, push :latest + :<sha> (+ arm64)
+./build.sh --pull --tag v2.15.0                        # also publish 2.15.0 and 2.15 (HEAD must be tagged/clean)
+./build.sh --no-push                                   # local test build only, loaded into docker
+./build.sh --help                                      # every option
+```
+
+Then on the streaming host: `docker compose pull && docker compose up -d`.
 
 ---
 
@@ -1685,7 +1727,7 @@ The playlist plays all MP3 files in alphabetical order, then loops back to the b
 **New Features:**
 - **Music Streaming Mode** — Stream background music from `/config/music/` folder instead of camera audio. Playlist loops through all MP3 files continuously.
 - **Music API Endpoint** — New `POST /audio/music` endpoint to enable music mode via HTTP API.
-- **GitHub Actions CI/CD** — Automated Docker builds on push to main. Images published to `ghcr.io/mcgeaverbeaver/vantagecamlive:latest`.
+- **Container builds** — `build.sh` on a self-hosted box (previously GitHub Actions). Images published to `ghcr.io/mcgeaverbeaver/vantagecamlive:latest`.
 - **ARM64 Support** — Separate ARM64 builds available (`:latest-arm64`) for Raspberry Pi and ARM servers.
 
 **Improvements:**
