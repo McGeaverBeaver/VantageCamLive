@@ -24,10 +24,12 @@
 #    --image   NAME    default mcgeaverbeaver/vantagecamlive   (or IMAGE=...)
 #    -h | --help
 #
-#  Registry login: set GHCR_USER and GHCR_TOKEN (a classic PAT with
-#  write:packages), either in the environment or in ~/.config/vantagecam/build.env
-#  (chmod 600). If neither is set the existing `docker login ghcr.io` session
-#  is used. With --no-push no login is needed.
+#  Registry login, in order of preference:
+#    1. the GitHub CLI: `gh auth login -s write:packages` once, and this script
+#       takes the token from `gh auth token` (same login git uses for --pull)
+#    2. GHCR_USER + GHCR_TOKEN in the environment or ~/.config/vantagecam/build.env
+#    3. an existing `docker login ghcr.io` session
+#  With --no-push no login is needed.
 #
 #  Typical cron / one-liner on the build box:
 #      cd ~/vantagecam && ./build.sh --pull --amd64-only
@@ -156,13 +158,21 @@ if [ "$PUSH" = "1" ]; then
         . "$ENV_FILE"
         set +a
     fi
+    if [ -z "${GHCR_TOKEN:-}" ] && command -v gh >/dev/null && gh auth status -h github.com >/dev/null 2>&1; then
+        GHCR_TOKEN="$(gh auth token -h github.com 2>/dev/null || true)"
+        GHCR_USER="${GHCR_USER:-$(gh api user -q .login 2>/dev/null || true)}"
+        [ -n "$GHCR_TOKEN" ] && [ -n "$GHCR_USER" ] && log "Using the GitHub CLI login ($GHCR_USER) for $REGISTRY"
+        if [ -n "$GHCR_TOKEN" ] && ! gh auth status -h github.com 2>&1 | grep -q 'write:packages'; then
+            warn "the gh login has no write:packages scope - run: gh auth refresh -h github.com -s write:packages"
+        fi
+    fi
     if [ -n "${GHCR_TOKEN:-}" ]; then
         [ -n "${GHCR_USER:-}" ] || die "GHCR_TOKEN is set but GHCR_USER is not"
         log "Logging in to $REGISTRY as $GHCR_USER..."
         printf '%s' "$GHCR_TOKEN" | docker login "$REGISTRY" -u "$GHCR_USER" --password-stdin >/dev/null \
-            || die "login to $REGISTRY failed - check the token has write:packages"
+            || die "login to $REGISTRY failed - the token needs the write:packages scope"
     else
-        log "No GHCR_TOKEN set - relying on an existing 'docker login $REGISTRY' session"
+        log "No gh login or GHCR_TOKEN - relying on an existing 'docker login $REGISTRY' session"
     fi
 fi
 

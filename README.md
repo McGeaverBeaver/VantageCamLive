@@ -747,17 +747,21 @@ with uncommitted changes, and keeps the build cache in the registry (`:buildcach
 **One-time setup on the build box** (Ubuntu):
 
 ```bash
-sudo apt install -y git docker.io docker-buildx            # Ubuntu packages (docker-buildx-plugin is the name in Docker's own repo)
+sudo apt install -y git docker.io docker-buildx
 sudo usermod -aG docker "$USER" && newgrp docker
+
+# GitHub CLI - one browser login covers git (clone/pull) AND the image push
+sudo apt install -y gh || sudo snap install gh
+gh auth login -h github.com -p https -w -s write:packages     # pick "Login with a web browser", say Yes to git credentials
+printf 'protocol=https\nhost=github.com\n' | git credential reject   # forget any old token git had stored
+
 git clone https://github.com/McGeaverBeaver/VantageCamLive.git /mnt/ssdbuilds/vantagecam
 ln -s /mnt/ssdbuilds/vantagecam ~/vantagecam
-mkdir -p ~/.config/vantagecam && chmod 700 ~/.config/vantagecam
-printf 'GHCR_USER=your-github-username\nGHCR_TOKEN=ghp_...\n' > ~/.config/vantagecam/build.env
-chmod 600 ~/.config/vantagecam/build.env
 ```
 
-The token is a classic personal access token with `write:packages` (which includes
-`read:packages`). With `--no-push` no token is needed at all.
+`build.sh` takes the registry token from `gh auth token`, so there is nothing else to configure.
+(Without `gh`, set `GHCR_USER`/`GHCR_TOKEN` in `~/.config/vantagecam/build.env` instead, or
+`docker login ghcr.io` by hand. `--no-push` needs no login at all.)
 
 **Each release:**
 
