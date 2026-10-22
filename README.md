@@ -747,7 +747,7 @@ with uncommitted changes, and keeps the build cache in the registry (`:buildcach
 **One-time setup on the build box** (Ubuntu):
 
 ```bash
-sudo apt install -y git docker.io docker-buildx-plugin   # or Docker's own packages
+sudo apt install -y git docker.io docker-buildx            # Ubuntu packages (docker-buildx-plugin is the name in Docker's own repo)
 sudo usermod -aG docker "$USER" && newgrp docker
 git clone https://github.com/McGeaverBeaver/VantageCamLive.git /opt/VantageCamLive
 mkdir -p ~/.config/vantagecam && chmod 700 ~/.config/vantagecam

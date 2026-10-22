@@ -66,7 +66,7 @@ die()  { printf '\033[1;31m[build] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 command -v git >/dev/null || die "git is not installed"
 command -v docker >/dev/null || die "docker is not installed (https://docs.docker.com/engine/install/ubuntu/)"
 docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon (is the service running? are you in the docker group?)"
-docker buildx version >/dev/null 2>&1 || die "docker buildx is missing: apt install docker-buildx-plugin"
+docker buildx version >/dev/null 2>&1 || die "docker buildx is missing: apt install docker-buildx (Ubuntu) or docker-buildx-plugin (Docker repo)"
 
 # --- source state --------------------------------------------------------------
 if [ "$PULL" = "1" ]; then
