@@ -749,8 +749,8 @@ with uncommitted changes, and keeps the build cache in the registry (`:buildcach
 ```bash
 sudo apt install -y git docker.io docker-buildx            # Ubuntu packages (docker-buildx-plugin is the name in Docker's own repo)
 sudo usermod -aG docker "$USER" && newgrp docker
-git clone https://github.com/McGeaverBeaver/VantageCamLive.git /mnt/ssdbuilds/VantageCamLive
-ln -s /mnt/ssdbuilds/VantageCamLive ~/VantageCamLive
+git clone https://github.com/McGeaverBeaver/VantageCamLive.git /mnt/ssdbuilds/vantagecam
+ln -s /mnt/ssdbuilds/vantagecam ~/vantagecam
 mkdir -p ~/.config/vantagecam && chmod 700 ~/.config/vantagecam
 printf 'GHCR_USER=your-github-username\nGHCR_TOKEN=ghp_...\n' > ~/.config/vantagecam/build.env
 chmod 600 ~/.config/vantagecam/build.env
@@ -762,7 +762,7 @@ The token is a classic personal access token with `write:packages` (which includ
 **Each release:**
 
 ```bash
-cd ~/VantageCamLive && ./build.sh --pull --amd64-only  # pull main, build, push :latest + :<sha>
+cd ~/vantagecam && ./build.sh --pull --amd64-only  # pull main, build, push :latest + :<sha>
 ./build.sh --pull                                      # the same plus the (slow, emulated) arm64 image
 ./build.sh --pull --tag v2.15.0                        # also publish 2.15.0 and 2.15 (HEAD must be tagged/clean)
 ./build.sh --no-push                                   # local test build only, loaded into docker
