@@ -113,6 +113,11 @@ only cure was Stop → wait → Start.* The causes were in the recovery logic, n
   YouTube allows), binds the stream to it and takes it live. If Studio's broadcast is bound to a
   *different* stream key than the one VantageCam publishes to, the watchdog binds ours to it
   first. `WATCHDOG_CREATE_BROADCAST=false` / `WATCHDOG_REBIND=false` turn these off.
+- **Overlay Layout shows the phone view.** A toggleable guide dims the parts of the frame that
+  YouTube's vertical ("Auto crop") view cuts off on phones, and a portrait preview beside the
+  canvas shows that centre 9:16 crop live with your overlays as you drag them.
+- **The weather card's UPDATED time moved next to the location name**, so it is no longer in the
+  right-hand strip that the phone crop removes.
 - **Diagnostics → YouTube Broadcast State** shows every stream on the channel (which one is
   VantageCam's, its status and health), the active, upcoming and recent broadcasts with their
   lifecycle, bound stream and auto-start flags, and the exact verdict the watchdog would reach.

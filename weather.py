@@ -348,8 +348,17 @@ def generate_weather_layer(width=900, height=350):
         f_med = get_font(26)
         f_head = get_font(28)
 
-        draw.text((30, 20), LOCATION_NAME.upper(), font=f_head, fill="#CCCCCC")
-        draw.text((int(width) - 260, 20), f"UPDATED: {dt_obj.strftime('%H:%M')}", font=f_head, fill="#CCCCCC")
+        # Header: location, then the update time right after it. The time
+        # used to sit at the card's right edge, which is precisely the part
+        # YouTube's vertical (9:16) crop cuts off on phones; keeping it next
+        # to the location holds it inside the centre of the frame.
+        location = LOCATION_NAME.upper()
+        updated = f"UPDATED: {dt_obj.strftime('%H:%M')}"
+        draw.text((30, 20), location, font=f_head, fill="#CCCCCC")
+        upd_x = 30 + f_head.getlength(location) + 36
+        if upd_x + f_head.getlength(updated) > int(width) - 30:
+            upd_x = max(30, int(width) - 30 - f_head.getlength(updated))   # long names: fall back to the right edge
+        draw.text((upd_x, 20), updated, font=f_head, fill="#9DA7B3")
         draw.text((30, 70), "{:.1f}\u00b0".format(temp), font=f_huge, fill="white")
         draw.text((35, 195), get_weather_desc(code), font=f_large, fill="#E6E6E6")
 
