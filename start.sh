@@ -18,38 +18,70 @@ if [ "$PUID" != "0" ] && [ "$(id -u)" = "0" ]; then
 fi
 
 # ==============================================================================
-#  CONFIGURATION
+#  SECRETS  (see README "Secrets")
 # ==============================================================================
-RTSP_SOURCE="${RTSP_SOURCE:-rtsp://192.168.1.100:8554/stream}"
+# No credential is ever passed on a command line (anything that lists host
+# processes can read argv), printed, or kept in this shell. They live in
+# /config/secrets.json (chmod 600) or Docker secrets; secrets_store.py is the
+# only reader. FFmpeg sees loopback relay URLs only:
+#   camera : rtsp://127.0.0.1:8554/cam        (MediaMTX pulls the real camera)
+#   output : rtmp://127.0.0.1:1935x/vcl/<tok> (rtmp_relay.py adds the real key)
 WORKDIR="/config"
-ADMIN_USER="${ADMIN_USER:-cam_admin}"
-ADMIN_PASS="${ADMIN_PASS:-your_secure_password}"
+RUNTIME_DIR="${VANTAGECAM_RUNTIME_DIR:-/tmp/vantagecam}"
+export VANTAGECAM_RUNTIME_DIR="$RUNTIME_DIR"
+# Move secrets still passed as plain container variables into the store, then
+# re-exec this script without them. A plain `unset` is not enough: bash keeps
+# the original environment block, and every subshell it forks (all the
+# supervisor loops below) would still expose it in /proc/<pid>/environ.
+if [ -z "$VCL_ENV_SCRUBBED" ]; then
+    _migrate_out=$(python3 /secrets_store.py migrate)
+    _migrate_rc=$?
+    _drop=()
+    while IFS= read -r _l; do
+        case "$_l" in
+            "UNSET "*) [ "$_migrate_rc" = "0" ] && for _v in ${_l#UNSET }; do _drop+=(-u "$_v"); done ;;
+            "") ;;
+            *) python3 /redact.py <<< "$_l" ;;
+        esac
+    done <<< "$_migrate_out"
+    # Older versions wrote the admin password into this file (it survives a restart)
+    rm -f /tmp/mediamtx.yml
+    # Older versions could leak credentials into these files - scrub them
+    python3 /redact.py scrub "$WORKDIR"/*.log "$WORKDIR"/events.jsonl "$WORKDIR"/supervisor_state.json \
+        "$WORKDIR"/watchdog_state.json "$WORKDIR"/ffmpeg_progress.txt 2>/dev/null
+    # Only variable NAMES appear on this command line
+    exec env "${_drop[@]}" VCL_ENV_SCRUBBED=1 /bin/bash "$0" "$@"
+fi
 
-# Parse host/port for TCP health checks. Splitting on the LAST '@' keeps
-# passwords containing '@' or ':' from shifting the host (the old regexes did).
-_rtsp_hostport="${RTSP_SOURCE#*://}"
-_rtsp_hostport="${_rtsp_hostport##*@}"
-_rtsp_hostport="${_rtsp_hostport%%/*}"
-if [[ "$_rtsp_hostport" == \[*\]* ]]; then
-    RTSP_HOST="${_rtsp_hostport%%]*}"; RTSP_HOST="${RTSP_HOST#[}"
-    _rtsp_after="${_rtsp_hostport##*]}"
-    if [[ "$_rtsp_after" == :* ]]; then RTSP_PORT="${_rtsp_after#:}"; else RTSP_PORT="554"; fi
-elif [[ "$_rtsp_hostport" == *:* ]]; then
-    RTSP_HOST="${_rtsp_hostport%%:*}"; RTSP_PORT="${_rtsp_hostport##*:}"
-else
-    RTSP_HOST="$_rtsp_hostport"; RTSP_PORT="554"
-fi
-case "$RTSP_PORT" in (*[!0-9]*|"") RTSP_PORT="554";; esac
-[ -n "$RTSP_HOST" ] || RTSP_HOST="localhost"
-if [[ "$RTSP_SOURCE" == *[[:space:]]* ]]; then
-    echo "[init] WARNING: RTSP_SOURCE contains whitespace - FFmpeg will misparse it. Percent-encode special characters."
-fi
+umask 077
+mkdir -p "$RUNTIME_DIR" && chmod 700 "$RUNTIME_DIR"
+umask 022
+
+# Every line this script and its children print goes through the redaction
+# filter on its way to `docker logs` - defence in depth behind the per-source
+# redaction below.
+exec > >(python3 -u /redact.py) 2>&1
+
+ADMIN_USER="${ADMIN_USER:-cam_admin}"
+
+# Non-secret facts about the relays (and their config files rendered as a
+# side effect): RTSP_HOST/PORT for health checks, CAMERA_INPUT_URL, the
+# loopback publish URLs, HAS_YOUTUBE_KEY, ...
+load_stream_facts() {
+    local facts
+    if facts=$(python3 /relays.py shell); then eval "$facts"; return 0; fi
+    echo "[init] ERROR: could not render the relay configuration"
+    return 1
+}
+# A container restart keeps /tmp: rotate the relay token every boot
+rm -f "$RUNTIME_DIR/relay_token"
+load_stream_facts
+[ "$RTSP_CONFIGURED" = "true" ] || echo "[init] WARNING: no camera configured (RTSP_SOURCE / secret rtsp_source)."
 
 HARDWARE_ACCEL="${HARDWARE_ACCEL:-true}"
 VAAPI_DEVICE="${VAAPI_DEVICE:-/dev/dri/renderD128}"
 ENABLE_LOCAL_STREAM="${ENABLE_LOCAL_STREAM:-false}"
 YOUTUBE_URL="${YOUTUBE_URL:-rtmp://a.rtmp.youtube.com/live2}"
-YOUTUBE_KEY="${YOUTUBE_KEY:-}"
 YOUTUBE_BITRATE="${YOUTUBE_BITRATE:-4500k}"
 YOUTUBE_WIDTH="${YOUTUBE_WIDTH:-2560}"
 YOUTUBE_HEIGHT="${YOUTUBE_HEIGHT:-1440}"
@@ -86,11 +118,13 @@ KEYFRAME_SECONDS="${KEYFRAME_SECONDS:-2}"
 DAY_NIGHT_MODE="${DAY_NIGHT_MODE:-sun}"
 DAY_NIGHT_FILE="$WORKDIR/day_night"
 
-# Extra RTMP destinations, comma separated, each a complete URL including its
-# own stream key (e.g. rtmp://live-api-s.facebook.com:80/rtmp/FB-KEY).
-SIMULCAST_URLS="${SIMULCAST_URLS:-}"
+# Extra RTMP destinations (secret simulcast_urls) are relayed like YouTube;
+# only their loopback URLs reach this script (RELAY_SIMULCAST_URLS).
 
-if [ -n "$YOUTUBE_KEY" ] && [ "$ENABLE_LOCAL_STREAM" != "true" ]; then DIRECT_YOUTUBE_MODE="true"; else DIRECT_YOUTUBE_MODE="false"; fi
+if [ "$HAS_YOUTUBE_KEY" = "true" ] && [ "$ENABLE_LOCAL_STREAM" != "true" ]; then DIRECT_YOUTUBE_MODE="true"; else DIRECT_YOUTUBE_MODE="false"; fi
+
+# Tells the Docker healthcheck whether a YouTube leg exists (it cannot read secrets)
+if [ "$HAS_YOUTUBE_KEY" = "true" ]; then touch "$RUNTIME_DIR/youtube_leg"; else rm -f "$RUNTIME_DIR/youtube_leg"; fi
 
 WEATHER_COMBINED="$WORKDIR/weather_combined.png"
 WEATHER_COMBINED_FLASH="$WORKDIR/weather_combined_flash.png"
@@ -306,77 +340,86 @@ parse_youtube_endpoint
 # muxer exactly as before; with targets it becomes a tee fan-out where every
 # leg carries onfail=ignore, so a dead Facebook/Twitch endpoint can never take
 # the YouTube broadcast down with it.
+# Targets are the loopback relay URLs, never the real ingest URL + key.
+LAST_SIMULCAST_COUNT=-1
 build_output_target() {
     OUTPUT_EXTRA=""
-    if [ -z "$SIMULCAST_URLS" ]; then
+    if [ -n "$RELAY_SKIPPED" ]; then
+        log "[Relay] WARNING: skipped destination(s) that are not rtmp:// or rtmps:// URLs: $RELAY_SKIPPED"
+    fi
+    if [ -z "$RELAY_SIMULCAST_URLS" ]; then
         OUTPUT_FORMAT="flv"
-        OUTPUT_TARGET="${YOUTUBE_URL}/${YOUTUBE_KEY}"
+        OUTPUT_TARGET="$RELAY_YOUTUBE_URL"
+        LAST_SIMULCAST_COUNT=0
         return
     fi
-    local spec="[f=flv:onfail=ignore]${YOUTUBE_URL}/${YOUTUBE_KEY}" u count=0
-    IFS=',' read -ra _urls <<< "$SIMULCAST_URLS"
+    local spec="" u count=0
+    [ -n "$RELAY_YOUTUBE_URL" ] && spec="[f=flv:onfail=ignore]${RELAY_YOUTUBE_URL}"
+    IFS=',' read -ra _urls <<< "$RELAY_SIMULCAST_URLS"
     for u in "${_urls[@]}"; do
-        u="${u#"${u%%[![:space:]]*}"}"; u="${u%"${u##*[![:space:]]}"}"
         [ -z "$u" ] && continue
-        spec="${spec}|[f=flv:onfail=ignore]${u}"
+        spec="${spec:+${spec}|}[f=flv:onfail=ignore]${u}"
         count=$((count+1))
     done
-    if [ $count -eq 0 ]; then
-        OUTPUT_FORMAT="flv"; OUTPUT_TARGET="${YOUTUBE_URL}/${YOUTUBE_KEY}"; return
-    fi
     OUTPUT_FORMAT="tee"
     OUTPUT_TARGET="$spec"
     OUTPUT_EXTRA="-flags +global_header"
-    log "Simulcast enabled: YouTube + $count additional destination(s)"
+    if [ "$count" != "$LAST_SIMULCAST_COUNT" ]; then
+        log "Simulcast enabled: YouTube + $count additional destination(s)"
+        LAST_SIMULCAST_COUNT=$count
+    fi
 }
-build_output_target
+# Before every encoder launch: picks up a camera URL or key replaced in the
+# WebUI (the relay configs are re-rendered) without a container restart.
+refresh_stream_facts() {
+    load_stream_facts >/dev/null || return 0
+    build_output_target
+    RTSP_INPUT_OPTS="$RTSP_INPUT_BASE -i $CAMERA_INPUT_URL"
+}
 
 check_youtube_ingest() {
     [ -n "$YT_HOST" ] || return 0
     timeout 5 bash -c "echo >/dev/tcp/$YT_HOST/$YT_PORT" 2>/dev/null
 }
 
-# Redact the stream key from anything FFmpeg prints. FFmpeg echoes the full
-# output URL (key included) in its error messages, which otherwise lands in
-# `docker logs` and /config/ffmpeg.log in plaintext.
-# Pure bash on purpose: Alpine's sed is busybox (no -u), so a sed filter would
-# block-buffer the log. The quoted pattern makes the match literal.
-# Every secret that can appear in FFmpeg output: the YouTube key plus the key
-# portion of each simulcast URL.
-SECRETS=()
-[ -n "$YOUTUBE_KEY" ] && SECRETS+=("$YOUTUBE_KEY")
-if [ -n "$SIMULCAST_URLS" ]; then
-    IFS=',' read -ra _simul_list <<< "$SIMULCAST_URLS"
-    for _u in "${_simul_list[@]}"; do
-        _u="${_u//[[:space:]]/}"
-        [ -z "$_u" ] && continue
-        _tail="${_u##*/}"                      # last path segment = the key
-        [ -n "$_tail" ] && [ ${#_tail} -ge 8 ] && SECRETS+=("$_tail")
-    done
-fi
+# Everything FFmpeg prints goes through the shared redaction helper before it
+# reaches /config/ffmpeg.log or `docker logs` (masks rtsp://user:pass@ and
+# rtmp(s)://host/app/KEY forms plus every stored secret verbatim). FFmpeg only
+# ever holds loopback URLs now, so this is the second line of defence.
+scrub_key() { python3 -u /redact.py; }
 
-scrub_key() {
-    if [ ${#SECRETS[@]} -eq 0 ]; then cat; return; fi
-    local line secret
-    while IFS= read -r line || [ -n "$line" ]; do
-        for secret in "${SECRETS[@]}"; do
-            line="${line//"$secret"/<STREAM_KEY>}"
-        done
-        printf '%s\n' "$line"
+# The camera relay is "ready" when MediaMTX has the camera connected: an RTSP
+# DESCRIBE on the loopback path answers 200 (404 while the camera is down or
+# rejects the credentials). Pure bash, no credentials involved.
+camera_relay_ready() {
+    [ "$CAMERA_RELAY" = "true" ] || return 0
+    timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8554 || exit 1
+        printf "DESCRIBE rtsp://127.0.0.1:8554/cam RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n" >&3
+        IFS= read -r l <&3; case "$l" in "RTSP/1.0 200"*) exit 0;; *) exit 1;; esac' 2>/dev/null
+}
+# Camera usable end to end: reachable on TCP AND served by the relay.
+camera_ready() { check_rtsp_basic && camera_relay_ready; }
+# After the camera comes back, MediaMTX needs a few seconds to re-pull it;
+# launching FFmpeg before that would look like a failed start.
+wait_camera_relay() {
+    local i=0
+    [ "$CAMERA_RELAY" = "true" ] || return 0
+    check_rtsp_basic || return 1
+    while [ "$i" -lt "${1:-15}" ]; do
+        camera_relay_ready && return 0
+        sleep 1; i=$((i+1))
     done
+    return 1
 }
 check_rtsp_robust() {
     if ! check_rtsp_basic; then return 1; fi
-    if timeout 10 ffprobe -v error -rtsp_transport tcp -buffer_size 2097152 -i "$1" -t 1 -f null - 2>/dev/null; then return 0; else return 1; fi
+    if timeout 10 ffprobe -v error -rtsp_transport tcp -buffer_size 2097152 -i "$CAMERA_INPUT_URL" -t 1 -f null - 2>/dev/null; then return 0; else return 1; fi
 }
 
 # ==============================================================================
 #  HELPER FUNCTIONS
 # ==============================================================================
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
-# Escape a value for use inside a double-quoted YAML scalar (mediamtx config).
-# Without this, a password containing " or \ breaks (or truncates) the config.
-yaml_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 cleanup() { log "Shutting down..."; pkill -P $$ 2>/dev/null; pkill -f "watchdog.py" 2>/dev/null; exit 0; }
 trap cleanup SIGTERM SIGINT
 
@@ -535,37 +578,39 @@ load_overlay_layout
 log "Overlay layout: $(layout_summary)"
 
 log "--- Configuring Stream Output ---"
+build_output_target
 if [ "$DIRECT_YOUTUBE_MODE" = "false" ]; then
     log "MediaMTX mode enabled"
-    if [ "$ENABLE_LOCAL_STREAM" = "true" ] && { [ "$ADMIN_PASS" = "your_secure_password" ] || [ "$ADMIN_PASS" = "change_me_please" ]; }; then
+    if [ "$ENABLE_LOCAL_STREAM" = "true" ] && [ "$ADMIN_PASS_IS_DEFAULT" = "true" ]; then
         log "WARNING: ADMIN_PASS is a shipped default - the exposed RTSP output is protected by well-known credentials. Change it!"
     fi
-    if [ "$ENABLE_LOCAL_STREAM" = "true" ]; then RTSP_ADDRESS=":8554"; else RTSP_ADDRESS="127.0.0.1:8554"; fi
-    # Write the config to /tmp (NOT /usr/local/bin): when PUID is set the script
-    # re-execs as a non-root user that cannot write to /usr/local/bin.
-    MEDIAMTX_CONF="/tmp/mediamtx.yml"
-    # NOTE: uses MediaMTX v1.x keys (rtmp/hls/webrtc/srt) - the pre-1.0
-    # *Disable keys make v1.15 exit with "non-existent parameter".
-    cat <<EOF > "$MEDIAMTX_CONF"
-rtspAddress: $RTSP_ADDRESS
-readTimeout: 60s
-writeTimeout: 60s
-rtmp: no
-hls: no
-webrtc: no
-srt: no
-api: yes
-apiAddress: 127.0.0.1:9997
-authMethod: internal
-authInternalUsers: [{ user: "$(yaml_escape "$ADMIN_USER")", pass: "$(yaml_escape "$ADMIN_PASS")", permissions: [{ action: api }, { action: publish }, { action: read }] }]
-paths: { all_others: }
-EOF
-    chmod 600 "$MEDIAMTX_CONF" 2>/dev/null
-    /usr/local/bin/mediamtx "$MEDIAMTX_CONF" &
-    sleep 2
 else
     log "Direct-to-YouTube mode enabled"
 fi
+
+# MediaMTX runs in both modes now: it is the credential-free camera relay
+# (and, with ENABLE_LOCAL_STREAM, the RTSP output server). Its config was
+# rendered by relays.py into $RUNTIME_DIR (chmod 600) and hot-reloads when a
+# secret is replaced. Supervised: a crash must not leave the encoder blind.
+(
+    while true; do
+        /usr/local/bin/mediamtx "$MEDIAMTX_CONF" 2>&1 | while IFS= read -r _l; do log "[MediaMTX] $_l"; done
+        log "[MediaMTX] exited - restarting in 3s"
+        sleep 3
+    done
+) &
+log "Camera input: $CAMERA_INPUT_URL (relay: $CAMERA_RELAY, camera host $RTSP_HOST:$RTSP_PORT)"
+
+# Output relay: injects the stream key(s) in memory. Always started so a key
+# added later in the WebUI only needs an encoder restart.
+(
+    while true; do
+        python3 -u /rtmp_relay.py 2>&1 | while IFS= read -r _l; do log "$_l"; done
+        log "[Relay] exited - restarting in 2s"
+        sleep 2
+    done
+) &
+sleep 2
 
 # Audio API always runs (the Docker healthcheck depends on its /health endpoint)
 python3 /audio_api.py & sleep 1
@@ -730,7 +775,7 @@ fi
 # Initialize audio mode only if missing - the user's persisted choice
 # (e.g. music) survives container restarts.
 if [ ! -f "/config/audio_mode" ]; then echo "muted" > "/config/audio_mode"; fi
-if [ "$WATCHDOG_ENABLED" = "true" ] && [ -n "$YOUTUBE_KEY" ]; then log "--- Starting Self-Healing Watchdog ---"; python3 /watchdog.py & fi
+if [ "$WATCHDOG_ENABLED" = "true" ] && [ "$HAS_YOUTUBE_KEY" = "true" ]; then log "--- Starting Self-Healing Watchdog ---"; python3 /watchdog.py & fi
 
 # --- Scene scheduler: takes cards to air at clock times or sunrise/sunset.
 # Always supervised, but it does nothing at all until the operator enables it in
@@ -780,7 +825,7 @@ record_event "boot" "info" "Container started (encoder: ${HARDWARE_ACCEL:+VAAPI}
 # Preflight: probe the ingest layer by layer (DNS -> TCP -> TLS) so a blocked
 # port or a broken TLS path is named explicitly instead of surfacing as
 # FFmpeg's generic "I/O error". Backgrounded so it never delays the stream.
-if [ -n "$YOUTUBE_KEY" ]; then
+if [ "$HAS_YOUTUBE_KEY" = "true" ]; then
     (
         python3 /ingest_probe.py --text "$YOUTUBE_URL" 2>/dev/null | while IFS= read -r _l; do log "$_l"; done
     ) &
@@ -804,7 +849,9 @@ fi
 # - err_detect: Ignore decode errors instead of failing
 # - thread_queue_size: Large queue for bursty network conditions
 # - timeout: 3 second timeout for initial connect and for reads (detect failures faster)
-RTSP_INPUT_OPTS="-thread_queue_size 2048 -rtsp_transport tcp -buffer_size 4194304 -max_delay 500000 -fflags +genpts+discardcorrupt -err_detect ignore_err -timeout 3000000 -i $RTSP_SOURCE"
+# - input: the loopback camera relay (CAMERA_INPUT_URL), never the camera URL
+RTSP_INPUT_BASE="-thread_queue_size 2048 -rtsp_transport tcp -buffer_size 4194304 -max_delay 500000 -fflags +genpts+discardcorrupt -err_detect ignore_err -timeout 3000000"
+RTSP_INPUT_OPTS="$RTSP_INPUT_BASE -i $CAMERA_INPUT_URL"
 # Overlay positions come from /config/overlay_layout.json (editable in the
 # Admin WebUI). Coordinates are absolute within the 2560x1440 canvas above.
 add_overlay() {
@@ -868,6 +915,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
 
     run_camera_ffmpeg() {
         local audio_mode="$1"
+        refresh_stream_facts >&2
         build_filter_chain
         log "Overlay layout: $(layout_summary)" >&2
         log "On air: $(cat "$PROGRAM_FILE" 2>/dev/null || echo live)" >&2
@@ -897,6 +945,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
 
     run_fallback_ffmpeg() {
         log "[Fallback] Starting 'We'll Be Right Back' stream (With Overlays)..." >&2
+        refresh_stream_facts >&2
         build_filter_chain
         log "Overlay layout: $(layout_summary)" >&2
 
@@ -975,6 +1024,11 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 rm -f "$RETRY_NOW_FILE"
                 settle_before_reconnect
                 write_supervisor_state "starting" "${STARTUP_FAIL_COUNT:-0}" 0 "Launching the encoder"
+                # In THIS shell (the launch itself runs in a subshell): the
+                # health checks below must use a camera URL replaced in the WebUI
+                refresh_stream_facts
+                # Give MediaMTX a moment to (re)connect the camera first
+                wait_camera_relay 15
                 RETRY_COUNT=0
                 while [ $RETRY_COUNT -lt 3 ]; do
                     AUDIO_MODE=$(cat "/config/audio_mode" 2>/dev/null || echo "muted")
@@ -1006,6 +1060,9 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                         log "[ERROR] Cannot reach the ${YT_SCHEME} ingest ${YT_HOST}:${YT_PORT}."
                         log "[ERROR] Nothing can be published until that endpoint is reachable from this container."
                         OUTPUT_SIDE=1
+                    elif check_rtsp_basic && ! camera_relay_ready; then
+                        log "[ERROR] The camera answers on $RTSP_HOST:$RTSP_PORT but its stream cannot be pulled"
+                        log "[ERROR] (wrong credentials or path, or the camera is still booting) - see the [MediaMTX] lines above."
                     elif check_rtsp_basic; then
                         log "[ERROR] Camera AND ingest (${YT_HOST}:${YT_PORT}) are both reachable, but FFmpeg refused to start."
                         # Layer-by-layer probe distinguishes a TLS problem from a rejected key
@@ -1053,6 +1110,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 record_event "encoder_start" "success" "Encoder started (PID $FFMPEG_PID, audio $AUDIO_MODE)"
                 write_supervisor_state "$([ "$CURRENT_MODE" = "fallback" ] && echo fallback || echo running)" 0 0 ""
             else
+                refresh_stream_facts
                 settle_before_reconnect
                 FFMPEG_PID=$(run_fallback_ffmpeg)
                 FFMPEG_START_TIME=$(date +%s)
@@ -1144,9 +1202,24 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                        stop_encoder "$FFMPEG_PID" 3
                        break
                    fi
+                   # The camera host answers but its stream is gone (camera
+                   # rebooting its encoder, publisher dropped): the relay
+                   # knows at once, long before the 30s video-freeze check.
+                   if ! camera_relay_ready; then
+                       RELAY_LOST_COUNT=$(( ${RELAY_LOST_COUNT:-0} + 1 ))
+                       if [ "$RELAY_LOST_COUNT" -ge 2 ]; then
+                           log "[Fallback] Camera stream lost (host reachable, no stream) - Killing PID $FFMPEG_PID..."
+                           record_event "camera_down" "error" "Camera stream lost - switching to BRB screen"
+                           RELAY_LOST_COUNT=0
+                           stop_encoder "$FFMPEG_PID" 3
+                           break
+                       fi
+                   else
+                       RELAY_LOST_COUNT=0
+                   fi
                 fi
                 if [ "$CURRENT_MODE" = "fallback" ] && ! scene_on_air; then
-                   if check_rtsp_basic; then
+                   if camera_ready; then
                        log "[Fallback] RTSP Recovered! Killing BRB Stream (PID $FFMPEG_PID) to switch..."
                        record_event "camera_up" "success" "Camera came back - leaving BRB screen"
                        stop_encoder "$FFMPEG_PID" 5
@@ -1177,7 +1250,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 log "FFmpeg stopped for a managed restart (Code $EXIT_CODE). Respawning..."
                 write_supervisor_state "retry_wait" 0 "$(cat "$RESTART_HOLD_FILE" 2>/dev/null || echo 0)" "Managed restart"
             elif [ "$CURRENT_MODE" = "normal" ] && [ "$FALLBACK_ENABLED" = "true" ]; then
-                if check_rtsp_basic; then
+                if camera_ready; then
                     # Camera is fine - the failure is output-side (YouTube
                     # ingest/encoder). The BRB stream pushes to the same output
                     # and would fail identically, so retry normal mode with a
@@ -1199,7 +1272,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     echo "fallback" > "$STREAM_MODE_FILE"
                 fi
             elif [ "$CURRENT_MODE" = "fallback" ]; then
-                 if check_rtsp_basic; then
+                 if camera_ready; then
                      log "[Fallback] Ready. Switching to Normal..."
                      record_event "fallback_exit" "success" "Returning to the camera feed"
                      CURRENT_MODE="normal"
@@ -1231,7 +1304,7 @@ else
     # was lost in the v2.8.3 refactor, so MediaMTX mode never actually pushed
     # to YouTube. It reads the composed local stream and re-encodes for YouTube,
     # with the same audio-mode support (muted / unmuted / music) as direct mode.
-    if [ -n "$YOUTUBE_KEY" ]; then
+    if [ "$HAS_YOUTUBE_KEY" = "true" ]; then
         if [ ! -f "/config/audio_mode" ]; then echo "muted" > "/config/audio_mode"; fi
         (
             sleep 10
@@ -1244,10 +1317,12 @@ else
                 YT_HW_INIT=""
                 YT_CODEC="-c:v libx264 -preset $SOFTWARE_PRESET -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
             fi
-            LOCAL_URL="rtsp://$ADMIN_USER:$ADMIN_PASS@localhost:8554/live"
+            # Loopback, no credentials: MediaMTX lets 127.0.0.1 read "live"
+            LOCAL_URL="$LOCAL_OUTPUT_URL"
             while true; do
                 if is_paused; then sleep 2; continue; fi
                 honor_restart_hold
+                refresh_stream_facts
                 trim_ffmpeg_log
                 AUDIO_MODE=$(cat "/config/audio_mode" 2>/dev/null || echo "muted")
                 if [ "$AUDIO_MODE" = "music" ] && ! generate_music_playlist; then
@@ -1303,6 +1378,8 @@ else
         # owned by the YouTube restreamer leg above (that's the stream the
         # watchdog cares about), so it is not written here.
         # The graph is rebuilt from disk on every launch - see build_filter_chain.
+        refresh_stream_facts
+        wait_camera_relay 15
         build_filter_chain
         log "Overlay layout: $(layout_summary)"
         if [ "$HARDWARE_ACCEL" = "true" ]; then
@@ -1310,7 +1387,7 @@ else
         else
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]format=yuv420p[vfinal]"
         fi
-        ffmpeg -hide_banner -loglevel warning $HW_INIT $RTSP_INPUT_OPTS $OVERLAY_INPUTS -filter_complex "$FINAL_FILTERS" -map "[vfinal]" -map 0:a? $VIDEO_CODEC -c:a copy -f rtsp -rtsp_transport tcp "rtsp://$ADMIN_USER:$ADMIN_PASS@localhost:8554/live" &
+        ffmpeg -hide_banner -loglevel warning $HW_INIT $RTSP_INPUT_OPTS $OVERLAY_INPUTS -filter_complex "$FINAL_FILTERS" -map "[vfinal]" -map 0:a? $VIDEO_CODEC -c:a copy -f rtsp -rtsp_transport tcp "$LOCAL_OUTPUT_URL" 2> >(scrub_key >&2) &
         COMPOSITOR_PID=$!
         echo $COMPOSITOR_PID > "$COMPOSITOR_PID_FILE"
         wait $COMPOSITOR_PID

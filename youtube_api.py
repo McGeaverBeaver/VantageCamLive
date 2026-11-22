@@ -25,6 +25,11 @@ from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 
+
+def _secret(name):
+    import secrets_store
+    return secrets_store.get(name)
+
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API_BASE = "https://www.googleapis.com/youtube/v3"
 
@@ -56,8 +61,8 @@ class YouTubeError(Exception):
 class YouTubeClient:
     def __init__(self, client_id=None, client_secret=None, refresh_token=None, on_error=None):
         self.client_id = client_id if client_id is not None else os.getenv("YOUTUBE_CLIENT_ID", "")
-        self.client_secret = client_secret if client_secret is not None else os.getenv("YOUTUBE_CLIENT_SECRET", "")
-        self.refresh_token = refresh_token if refresh_token is not None else os.getenv("YOUTUBE_REFRESH_TOKEN", "")
+        self.client_secret = client_secret if client_secret is not None else _secret("youtube_client_secret")
+        self.refresh_token = refresh_token if refresh_token is not None else _secret("youtube_refresh_token")
         self.on_error = on_error
         self._token = None
         self._token_expires = 0.0
@@ -553,7 +558,7 @@ def client(on_error=None):
 
 if __name__ == "__main__":
     import sys
-    key = os.getenv("YOUTUBE_KEY", "")
+    key = _secret("youtube_key")
     if len(sys.argv) > 1 and sys.argv[1] == "diag":
         print(json.dumps(diagnostics(stream_key=key), indent=2))
     else:

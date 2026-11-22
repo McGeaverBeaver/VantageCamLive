@@ -1,4 +1,12 @@
-# VantageCam Live v2.14.1
+# VantageCam Live v2.16.0
+
+> ⚠️ **Upgrading from v2.15 or earlier: rotate your credentials.** Older versions passed
+> the camera RTSP password and the YouTube stream key to FFmpeg on its command line, where
+> any tool that lists host processes (`ps`, `top`, `/proc`, the Unraid Management Agent,
+> monitoring and AI agents) could read them. After deploying v2.16 **reset the YouTube
+> stream key** (YouTube Studio → Go live → Stream key → Reset) **and change the camera's
+> RTSP password**, then enter the new values in the WebUI (Settings → Secrets → Replace).
+> See [Secrets](#-secrets).
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docker Build](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/docker-build.yml/badge.svg)](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/docker-build.yml)
@@ -20,6 +28,8 @@ Transform a standard security camera feed into a professional broadcast without 
 ## 📋 Table of Contents
 
 - [Key Features](#-key-features)
+- [Secrets](#-secrets)
+- [What's New in v2.16.0](#-whats-new-in-v2160)
 - [What's New in v2.14.0](#-whats-new-in-v2140)
 - [Home Assistant](#-home-assistant)
 - [Admin WebUI & Stream Preview](#-admin-webui--stream-preview)
@@ -91,6 +101,35 @@ Transform a standard security camera feed into a professional broadcast without 
 - **Discord Alerts** — Instant notifications for offline/recovery/errors
 
 ---
+
+## 🚀 What's New in v2.16.0
+
+### 🔐 No more secrets in process listings, logs or the WebUI
+
+FFmpeg used to receive `rtsp://user:pass@camera/...` and `rtmps://.../live2/<KEY>` as
+command-line arguments, so anything on the host that can list processes could read them.
+v2.16 keeps every credential out of every process's argv, out of `docker logs`, out of
+every file under `/config` (except the `chmod 600` secrets store), out of API responses
+and out of the WebUI:
+
+- **Secrets store** — `/config/secrets.json` (owner-only) or Docker secrets in
+  `/run/secrets/`. Variables still set the old way are migrated automatically on startup.
+- **Local relays** — FFmpeg now reads the camera from `rtsp://127.0.0.1:8554/cam` (MediaMTX
+  pulls the real camera with the credentials from its own config file) and publishes to
+  `rtmp://127.0.0.1:19350/vcl/<per-boot token>` (a small relay adds the real stream key in
+  memory and forwards to YouTube, TLS included).
+- **One redaction helper** for container logs, `ffmpeg.log`, `watchdog.log`,
+  `events.jsonl`, the supervisor state, exception text and every API response. Old log
+  files are scrubbed on first start.
+- **Settings → Secrets** in the WebUI shows each secret masked with a **Replace** button.
+  Saved values are never sent back to the browser.
+- Faster camera-loss detection: the relay knows when the camera's stream is gone even while
+  its host still answers, so the BRB screen comes up in ~3 s instead of after the 30 s
+  frozen-video check. A camera that answers on TCP but rejects the credentials is now
+  reported as a camera problem, not an output-side failure.
+
+**Rotate the YouTube stream key and the camera password after upgrading** — the old values
+were exposed. Details in [Secrets](#-secrets).
 
 ## 🚀 What's New in v2.15.0
 
@@ -292,7 +331,7 @@ by itself with an **Away** switch, a **Scene** selector and an **On Air** sensor
 ```yaml
 - MQTT_HOST=192.168.1.10
 - MQTT_USER=vantagecam
-- MQTT_PASS=your_password
+# password: secret mqtt_pass (WebUI → Settings → Secrets)
 ```
 
 It works with any broker, not just Home Assistant:
@@ -585,6 +624,8 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/health` | GET | Liveness probe (no auth) |
 | `/api/status` | GET | Full status JSON (stream, camera, audio, watchdog, day/night, preview, system) |
 | `/api/config` | GET | Effective configuration as the container sees it |
+| `/api/secrets` | GET | Every secret's name, source and **masked** form — values are never returned |
+| `/api/secrets` | POST | `{"name":"youtube_key","value":"..."}` (`Content-Type: application/json` only) — replace a secret; `""` clears it |
 | `/api/preview/start?source=auto\|camera\|brb` | POST | Start the preview pipeline |
 | `/api/preview/stop` | POST | Stop it (frees the CPU immediately) |
 | `/api/preview/stream` | GET | MJPEG stream |
@@ -686,6 +727,150 @@ the middle result and will mislead you.
 
 ---
 
+## 🔐 Secrets
+
+### What counts as a secret
+
+| Secret (store name) | Old variable | Used by | Applies |
+|:--|:--|:--|:--|
+| `rtsp_source` — camera URL **with** user/password | `RTSP_SOURCE` | MediaMTX camera relay only | next encoder start (automatic) |
+| `youtube_key` | `YOUTUBE_KEY` | RTMP relay only | next encoder start (automatic) |
+| `simulcast_urls` | `SIMULCAST_URLS` | RTMP relay only | next encoder start (automatic) |
+| `admin_pass` | `ADMIN_PASS` | WebUI login, RTSP output (local-stream mode) | immediately |
+| `youtube_client_secret`, `youtube_refresh_token` | `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | watchdog, WebUI YouTube panel | container restart |
+| `ha_token` | `HA_TOKEN` | Home Assistant connector | container restart |
+| `mqtt_pass` | `MQTT_PASS` | MQTT bridge | container restart |
+| `audio_api_key` | `AUDIO_API_KEY` | Audio API (port 9998) | container restart |
+| `discord_webhook_url` | `DISCORD_WEBHOOK_URL` | watchdog alerts | container restart |
+
+A camera URL **without** credentials (`rtsp://192.168.1.50:554/stream`) is not a secret and
+can stay in `RTSP_SOURCE`. `ADMIN_USER`, `YOUTUBE_URL` and `YOUTUBE_CLIENT_ID` are not
+secrets either.
+
+### Where to put them
+
+Each secret is looked up in this order:
+
+1. `<VARIABLE>_FILE` — path to a file holding the value (e.g. `YOUTUBE_KEY_FILE=/run/secrets/yt`)
+2. `/run/secrets/<store name>` — a Docker / Compose secret (e.g. `/run/secrets/youtube_key`)
+3. `/config/secrets.json` — the app's own store, `chmod 600`, edited from the WebUI
+4. the plain variable — **legacy fallback only**; migrated into the store on startup
+
+**Easiest (Unraid):** start the container, open the WebUI → **Settings → Secrets**, and
+**Replace** each value. Or create the file yourself before the first start:
+
+```bash
+cat > /mnt/user/appdata/vantagecam/secrets.json <<'EOF'
+{
+  "version": 1,
+  "secrets": {
+    "rtsp_source": "rtsp://user:pass@192.168.1.50:554/stream",
+    "youtube_key": "xxxx-xxxx-xxxx-xxxx",
+    "admin_pass": "a-long-random-password"
+  }
+}
+EOF
+chmod 600 /mnt/user/appdata/vantagecam/secrets.json
+chown 99:100 /mnt/user/appdata/vantagecam/secrets.json   # match PUID/PGID
+```
+
+**Compose with Docker secrets:**
+
+```yaml
+services:
+  vantagecam:
+    secrets: [rtsp_source, youtube_key, admin_pass]
+secrets:
+  rtsp_source: { file: ./secrets/rtsp_source }
+  youtube_key: { file: ./secrets/youtube_key }
+  admin_pass:  { file: ./secrets/admin_pass }
+```
+
+Without Swarm, Compose bind-mounts each file with its host owner and mode, so make it
+readable by the container user: `chown 99:100 secrets/* && chmod 400 secrets/*` (match
+PUID/PGID). A secret that comes from a Docker secret is shown as *read-only* in the WebUI —
+replace the file instead.
+
+### Migrating from environment variables
+
+On startup, every secret still set as a container variable is copied into
+`/config/secrets.json` and removed from the environment of every process in the container.
+The log says what happened, without values:
+
+```
+[Secrets] Migrated YOUTUBE_KEY from the container environment into the secrets store.
+[Secrets] WARNING: these secrets are still set as container variables and stay visible in
+          'docker inspect' and the Unraid template until you remove them: RTSP_SOURCE, YOUTUBE_KEY
+```
+
+The container cannot delete its own variables, so **finish the migration yourself**: edit the
+container in Unraid, clear `RTSP_SOURCE` (or replace it with the URL *without* credentials),
+`YOUTUBE_KEY`, `ADMIN_PASS` and any other secret field, and click Apply. A value you later
+change in the template *is* taken over again on the next start; an unchanged leftover never
+overrides a value you replaced in the WebUI. Log and state files under `/config` written by
+older versions are scrubbed on startup.
+
+### How credentials stay out of argv (design note)
+
+Requirement: nothing that lists processes may see a credential. Options considered, for the
+bundled FFmpeg 6.1 (Alpine 3.19):
+
+- **(a) FFmpeg's `-/option file` syntax** — does not exist before FFmpeg 7.0 (6.1 answers
+  `Unrecognized option '/i'`), and even in 7.x it cannot carry the *output* URL, which is a
+  positional argument, not an option. Rejected.
+- **(b) In-process libav (PyAV)** — would mean re-implementing the whole pipeline (VAAPI
+  device + `hwupload`, the concat-looped overlay inputs, the `tee` fan-out, `-progress`,
+  three audio modes, the BRB encoder) against Python bindings with no VAAPI story on Alpine.
+  Too much regression risk for a 24/7 broadcaster. Rejected.
+- **(c) Local relays — chosen.**
+  - *Camera:* **MediaMTX** (already in the image) pulls the camera with the credentials from
+    its own config file (`/tmp/vantagecam/mediamtx.yml`, `chmod 600`, never under
+    `/config`) and re-serves it at `rtsp://127.0.0.1:8554/cam`, readable without a password
+    from loopback only. MediaMTX pulls in-process (Go): no child process, so the URL never
+    reappears in an argv. Its API is disabled because it would hand the source URL to any
+    local caller.
+  - *Output:* **`rtmp_relay.py`** listens on `127.0.0.1:19350+` and forwards each FFmpeg
+    session to the real ingest (RTMP or RTMPS with certificate verification), rewriting the
+    application, `tcUrl` and stream name of the RTMP command messages in memory. Everything
+    else, including the ingest's answers, passes through unchanged. A plain restream server
+    (nginx-rtmp, or MediaMTX plus a forwarding FFmpeg) was rejected: it would accept the
+    publish locally and hide a rejected key or an unreachable ingest from the supervisor,
+    and the forwarding child process would put the key straight back into argv. With the
+    relay, a revoked key or a dead ingest still makes FFmpeg fail exactly as before, so the
+    output-side diagnosis, backoff and watchdog keep working.
+  - The relay only accepts a publish that carries this boot's random token. The token
+    appears in FFmpeg's argv, but it is not a credential: it works only from inside the
+    container's loopback, and changes on every start.
+
+VAAPI H.264, the overlay graph, 2560×1440, bitrate/GOP/keyframe settings, audio modes,
+simulcast, the BRB screen, auto-restart and reconnect are unchanged: FFmpeg runs the same
+command as before, with the two loopback URLs in place of the real ones.
+
+Extra variables: `CAMERA_RELAY=auto|false` (`false` lets FFmpeg read a camera URL directly,
+only honoured when it has no credentials), `RTMP_TLS_VERIFY=true|false` (verify the RTMPS
+ingest certificate, default `true`), `RTMP_RELAY_PORT_BASE` (default `19350`).
+
+### Verifying it
+
+`tests/acceptance_host.sh` runs the acceptance checks on the Unraid host while streaming:
+`ps auxww`, every `/proc/*/cmdline`, `docker logs`, every file under `/config`,
+`docker inspect`, the config/status/secrets/log API responses, and the `chmod 600` on
+`secrets.json`. It asks for the secret values without echoing them and never puts them on a
+command line. Unit tests: `python3 -m unittest discover -s tests`.
+
+Manual checklist:
+
+- [ ] While streaming: `ps auxww | grep -Ei 'rtsp|rtmp|live2'` shows only `127.0.0.1` URLs.
+- [ ] `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null; echo; done | grep -Ei 'live2/|:.*@'` shows nothing from VantageCam.
+- [ ] `docker logs VantageCamLive` and `/config/*` contain no secret, also after a forced
+      failure (Settings → Secrets: replace the camera URL with a wrong IP, then the key with
+      a revoked one; put the real values back afterwards).
+- [ ] `docker inspect VantageCamLive` shows no secret (after removing the template variables).
+- [ ] `/api/config`, `/api/status`, `/api/secrets` show masked values only.
+- [ ] The stream reaches YouTube and recovers after unplugging the camera.
+
+---
+
 ## 🚀 Getting Started
 
 ### Prerequisites
@@ -712,7 +897,8 @@ Create a folder on your host for persistent data. The container auto-creates sub
 ├── music/               # MP3 files for music streaming mode
 ├── weather_icons/       # Auto-downloaded weather icons
 ├── watchdog.log         # Self-healing activity log
-├── ffmpeg.log           # FFmpeg stderr, stream key scrubbed (viewable in the WebUI)
+├── secrets.json         # Credentials (chmod 600) - see "Secrets"; never in logs or the WebUI
+├── ffmpeg.log           # FFmpeg stderr, credentials redacted (viewable in the WebUI)
 ├── events.jsonl         # Event timeline, self-trimming
 ├── watchdog_state.json  # Persistent watchdog state
 ├── overlay_layout.json  # Overlay positions saved from the WebUI
@@ -731,7 +917,13 @@ Create a folder on your host for persistent data. The container auto-creates sub
 1. Copy `my-VantageCamLive.xml` to `/boot/config/plugins/dockerMan/templates-user/`
 2. Navigate to **Docker** → **Add Container**
 3. Select **VantageCamLive** from the Template dropdown
-4. Configure required variables and click **Apply**
+4. Configure the non-secret variables and click **Apply** — leave the camera URL without
+   credentials (or empty) and the stream key empty
+5. Open the WebUI (`http://<host>:9999/`) → **Settings → Secrets** and enter the camera URL
+   with credentials and the stream key (see [Secrets](#-secrets)). On the first start the
+   container generates an admin password into `secrets.json`; read it on the host with
+   `cat /mnt/user/appdata/vantagecam/secrets.json`, log in, and change it in the same panel.
+   (Or create `secrets.json` yourself before the first start, as shown in [Secrets](#-secrets).)
 
 ---
 
@@ -800,12 +992,9 @@ services:
       - PGID=100
       
       # === REQUIRED ===
-      - RTSP_SOURCE=rtsp://user:pass@192.168.1.50:554/stream
-      # ADMIN_USER/ADMIN_PASS protect the Admin WebUI and the local RTSP output.
-      # Use letters/digits/-_. (the password is embedded in an RTSP URL in
-      # MediaMTX mode, so characters like @ : / can break authentication there).
+      # Camera URL, stream key, admin password and every other credential go in
+      # Docker secrets or /config/secrets.json - never here (see "Secrets").
       - ADMIN_USER=admin
-      - ADMIN_PASS=change_me_please
       
       # === WEATHER & LOCATION ===
       - WEATHER_LAT=40.7128
@@ -815,8 +1004,7 @@ services:
       - CAMERA_HEADING=E
       
       # === YOUTUBE ===
-      - YOUTUBE_URL=rtmp://a.rtmp.youtube.com/live2
-      - YOUTUBE_KEY=xxxx-xxxx-xxxx-xxxx
+      - YOUTUBE_URL=rtmp://a.rtmp.youtube.com/live2   # key: secret youtube_key
       - YOUTUBE_WIDTH=2560
       - YOUTUBE_HEIGHT=1440
       - SCALING_MODE=fill
@@ -830,14 +1018,12 @@ services:
       - WATCHDOG_STARTUP_DELAY=180
       - WATCHDOG_RTSP_CHECK=true
       
-      # === DISCORD ALERTS (Optional) ===
-      - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/xxxxx/xxxxx
+      # === DISCORD ALERTS (Optional, webhook URL: secret discord_webhook_url) ===
       - DISCORD_USER_ID=123456789012345678
       
       # === YOUTUBE API (Optional - for auto-PUBLIC, visibility control, viewer count) ===
       # - YOUTUBE_CLIENT_ID=xxxxx.apps.googleusercontent.com
-      # - YOUTUBE_CLIENT_SECRET=GOCSPX-xxxxx
-      # - YOUTUBE_REFRESH_TOKEN=1//xxxxx
+      # (client secret + refresh token: secrets youtube_client_secret / youtube_refresh_token)
 
       # === ADMIN WEBUI (dashboard + preview, port 9999) ===
       - ADMIN_WEBUI_ENABLED=true
@@ -850,9 +1036,8 @@ services:
       # - SUN_OFFSET_MINUTES=0
 
       # === SIMULCAST (Optional) ===
-      # Complete URLs including each service's own key. A failing destination
-      # can never take the YouTube broadcast down with it.
-      # - SIMULCAST_URLS=rtmp://live-api-s.facebook.com:80/rtmp/FB-KEY
+      # Complete URLs including each service's own key, stored as the secret
+      # simulcast_urls. A failing destination can never take YouTube down with it.
 
       # === AUTOMATIC VISIBILITY (Optional, needs the YouTube API creds above) ===
       # Unlist the broadcast while the BRB screen is up, restore it on recovery.
@@ -880,12 +1065,11 @@ services:
     environment:
       - PUID=99
       - PGID=100
-      - RTSP_SOURCE=rtsp://user:pass@192.168.1.50:554/stream
       - HARDWARE_ACCEL=false
       - SOFTWARE_PRESET=faster
       - SOFTWARE_CRF=23
       - ADMIN_USER=admin
-      - ADMIN_PASS=change_me_please
+      # secrets: as above
       # ... (same as above)
     volumes:
       - /mnt/user/appdata/vantagecam:/config
@@ -1029,8 +1213,7 @@ verdict and the dashboard's YouTube panel):
 environment:
   - WATCHDOG_ENABLED=true
   - YOUTUBE_CLIENT_ID=...
-  - YOUTUBE_CLIENT_SECRET=...
-  - YOUTUBE_REFRESH_TOKEN=...
+  # + secrets youtube_client_secret, youtube_refresh_token
   - WATCHDOG_RTSP_CHECK=true
 ```
 
@@ -1077,9 +1260,10 @@ Get instant alerts for:
 
 ```yaml
 environment:
-  - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/xxxxx/xxxxx
   - DISCORD_USER_ID=123456789012345678
 ```
+
+The webhook URL itself is the secret `discord_webhook_url` (WebUI → Settings → Secrets).
 
 ---
 
@@ -1110,9 +1294,10 @@ The YouTube API enables automatic stream visibility restoration after recovery.
 ```yaml
 environment:
   - YOUTUBE_CLIENT_ID=xxxxx.apps.googleusercontent.com
-  - YOUTUBE_CLIENT_SECRET=GOCSPX-xxxxx
-  - YOUTUBE_REFRESH_TOKEN=1//xxxxx
 ```
+
+The client secret and refresh token are secrets (`youtube_client_secret`,
+`youtube_refresh_token`): enter them in **Settings → Secrets**, then restart the container.
 
 ### Step 4: Deploy Status Endpoint
 
@@ -1135,8 +1320,8 @@ define('YOUTUBE_REFRESH_TOKEN', 'your_refresh_token');
 2. On the container:
    ```yaml
    - HA_URL=http://homeassistant.local:8123
-   - HA_TOKEN=eyJhbGciOi...
    ```
+   and the token as the secret `ha_token` (WebUI → Settings → Secrets).
 3. Restart. **Admin WebUI → Home Assistant** shows the link (websocket or REST), HA's version, and
    how many entities it cached. **Test connection** checks the token.
 
@@ -1269,10 +1454,10 @@ compiled in. Anything not listed here is internal and not configurable.
 
 | Variable | Default | Description |
 |:---------|:--------|:------------|
-| `RTSP_SOURCE` | `rtsp://192.168.1.100:8554/stream` | Your camera's RTSP URL. The placeholder default will not work — set this. |
-| `ADMIN_USER` | `cam_admin` | Username for the Admin WebUI and the internal RTSP auth |
-| `ADMIN_PASS` | `your_secure_password` | Password for both. **The WebUI refuses every request while this is unset or left at a shipped default** (`your_secure_password`, `change_me_please`). |
-| `YOUTUBE_KEY` | - | Stream key. Without it the container still runs (preview, overlays, weather) but publishes nothing. |
+| `RTSP_SOURCE` | - | Camera RTSP URL. **With credentials it is a secret** (`rtsp_source`, see [Secrets](#-secrets)); a URL without credentials may stay here. |
+| `ADMIN_USER` | `cam_admin` | Username for the Admin WebUI and the RTSP output |
+| `ADMIN_PASS` | - | **Secret** `admin_pass`. **The WebUI refuses every request while it is unset or a shipped default** (`your_secure_password`, `change_me_please`). |
+| `YOUTUBE_KEY` | - | **Secret** `youtube_key`. Without it the container still runs (preview, overlays, weather) but publishes nothing. Adding the first key needs a container restart. |
 | `KEYFRAME_SECONDS` | `2` | Keyframe interval in seconds, enforced by time regardless of camera frame rate (YouTube recommends 2, max 4). `0` disables and leaves only `-g 60`. |
 | `RECONNECT_SETTLE_SECONDS` | `3` | Pause between one encoder ending and the next publishing with the same key, so the ingest can drop the old session first. |
 
@@ -1363,7 +1548,7 @@ no key there is no broadcast to watch.
 
 | Variable | Default | Description |
 |:---------|:--------|:------------|
-| `DISCORD_WEBHOOK_URL` | - | Webhook URL |
+| `DISCORD_WEBHOOK_URL` | - | **Secret** `discord_webhook_url` ([Secrets](#-secrets)). Webhook URL |
 | `DISCORD_USER_ID` | - | Your user ID for @mentions |
 
 ### YouTube API
@@ -1374,8 +1559,8 @@ viewer count, and automatic visibility during outages.
 | Variable | Default | Description |
 |:---------|:--------|:------------|
 | `YOUTUBE_CLIENT_ID` | - | OAuth Client ID |
-| `YOUTUBE_CLIENT_SECRET` | - | OAuth Client Secret |
-| `YOUTUBE_REFRESH_TOKEN` | - | OAuth Refresh Token |
+| `YOUTUBE_CLIENT_SECRET` | - | **Secret** `youtube_client_secret` ([Secrets](#-secrets)). OAuth Client Secret |
+| `YOUTUBE_REFRESH_TOKEN` | - | **Secret** `youtube_refresh_token` ([Secrets](#-secrets)). OAuth Refresh Token |
 
 ### Weather & Alerts
 
@@ -1426,15 +1611,15 @@ network outage can never leave the overlays in the wrong mode.*
 
 | Variable | Default | Description |
 |:---------|:--------|:------------|
-| `SIMULCAST_URLS` | - | Comma-separated extra RTMP destinations, each a **complete** URL including its own key |
+| `SIMULCAST_URLS` | - | **Secret** `simulcast_urls`: comma-separated extra `rtmp://` / `rtmps://` destinations, each a **complete** URL including its own key |
 
-```yaml
-- SIMULCAST_URLS=rtmp://live-api-s.facebook.com:80/rtmp/FB-KEY,rtmp://ingest.twitch.tv/app/TW-KEY
+```
+rtmp://live-api-s.facebook.com:80/rtmp/FB-KEY,rtmp://ingest.twitch.tv/app/TW-KEY
 ```
 
 *Every leg (YouTube included) carries `onfail=ignore` — a destination that refuses the
-connection is dropped and the rest keep publishing. Simulcast keys are scrubbed from the
-logs just like `YOUTUBE_KEY`.*
+connection is dropped and the rest keep publishing. Each destination goes through the
+local RTMP relay, so its key never appears in a process listing or a log.*
 
 ### Automatic Visibility
 
@@ -1452,7 +1637,7 @@ Requires the YouTube API credentials above.
 
 | Variable | Default | Description |
 |:---------|:--------|:------------|
-| `AUDIO_API_KEY` | - | Require `X-API-Key` on the audio endpoints (port 9998). Unset means no auth — keep the port on your LAN. |
+| `AUDIO_API_KEY` | - | **Secret** `audio_api_key` ([Secrets](#-secrets)). Require `X-API-Key` on the audio endpoints (port 9998). Unset means no auth — keep the port on your LAN. |
 
 ### Home Assistant connector
 
@@ -1461,7 +1646,7 @@ Entirely optional — with `HA_URL` or `HA_TOKEN` unset the connector never star
 | Variable | Default | Description |
 |:---------|:--------|:------------|
 | `HA_URL` | - | Home Assistant base URL, e.g. `http://homeassistant.local:8123` |
-| `HA_TOKEN` | - | A long-lived access token from your HA profile |
+| `HA_TOKEN` | - | **Secret** `ha_token` ([Secrets](#-secrets)). A long-lived access token from your HA profile |
 | `HA_VERIFY_TLS` | `true` | Set `false` for a self-signed HTTPS certificate |
 | `HA_EVENTS` | `true` | Fire timeline entries into HA's event bus |
 | `HA_EVENT_PREFIX` | `vantagecam` | Event type prefix (`<prefix>_camera_down`, …) |
@@ -1476,7 +1661,7 @@ Entirely optional — with `MQTT_HOST` unset the bridge never starts.
 | `MQTT_HOST` | - | Broker address. Setting this enables the bridge. |
 | `MQTT_PORT` | `1883` | Broker port |
 | `MQTT_USER` | - | Broker username (leave unset for anonymous brokers) |
-| `MQTT_PASS` | - | Broker password |
+| `MQTT_PASS` | - | **Secret** `mqtt_pass` ([Secrets](#-secrets)). Broker password |
 | `MQTT_TLS` | `false` | Connect with TLS |
 | `MQTT_PREFIX` | `vantagecam` | Topic prefix — change it if you run more than one camera |
 | `MQTT_DISCOVERY` | `true` | Publish Home Assistant autodiscovery |

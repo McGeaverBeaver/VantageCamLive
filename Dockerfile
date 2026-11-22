@@ -4,7 +4,7 @@ FROM alpine:3.19
 ARG INCLUDE_INTEL=true
 ARG ARCH=amd64
 ARG MTX_VERSION=v1.15.0
-ARG VERSION=2.15.0
+ARG VERSION=2.16.0
 
 # Image metadata
 LABEL maintainer="McGeaverBeaver"
@@ -78,7 +78,11 @@ COPY mqtt_bridge.py /mqtt_bridge.py
 COPY scene_schedule.py /scene_schedule.py
 COPY presence_rules.py /presence_rules.py
 COPY ha_bridge.py /ha_bridge.py
-RUN sed -i 's/\r$//' /start.sh /weather.py /audio_api.py /watchdog.py /admin_api.py /overlay_layout.py /ingest_probe.py /youtube_api.py /events.py /sponsors.py /sun_times.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py \
+COPY secrets_store.py /secrets_store.py
+COPY redact.py /redact.py
+COPY relays.py /relays.py
+COPY rtmp_relay.py /rtmp_relay.py
+RUN sed -i 's/\r$//' /secrets_store.py /redact.py /relays.py /rtmp_relay.py /start.sh /weather.py /audio_api.py /watchdog.py /admin_api.py /overlay_layout.py /ingest_probe.py /youtube_api.py /events.py /sponsors.py /sun_times.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py \
     && chmod +x /start.sh /watchdog.py /admin_api.py /ingest_probe.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py
 
 # 6. Create config directory and health check script
@@ -105,9 +109,11 @@ if [ -f /config/stream_paused ]; then
 fi
 
 # The progress-file and PID checks below track the YouTube encoder leg; with
-# no YOUTUBE_KEY there is nothing writing them and the container would sit
+# no stream key there is nothing writing them and the container would sit
 # permanently "unhealthy" (e.g. preview-only setups before going live).
-if [ -z "$YOUTUBE_KEY" ]; then
+# start.sh leaves this marker (the healthcheck cannot, and must not, read
+# the secrets store or rely on a YOUTUBE_KEY variable).
+if [ ! -f /tmp/vantagecam/youtube_leg ]; then
     echo "OK (no YouTube leg configured)"
     exit 0
 fi

@@ -33,5 +33,6 @@ yt-live-redirector.sh
 *.pyc
 __pycache__/
 test/
+tests/
 tmp/
 *.log
