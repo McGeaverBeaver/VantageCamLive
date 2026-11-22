@@ -35,7 +35,8 @@ CONFIG_DIR = os.getenv("VANTAGECAM_CONFIG_DIR", "/config")
 HOST = os.getenv("MQTT_HOST", "").strip()
 PORT = int(os.getenv("MQTT_PORT", "1883") or 1883)
 USERNAME = os.getenv("MQTT_USER", "").strip()
-PASSWORD = os.getenv("MQTT_PASS", "")
+import secrets_store  # noqa: E402
+PASSWORD = secrets_store.get("mqtt_pass")
 PREFIX = (os.getenv("MQTT_PREFIX", "vantagecam").strip().strip("/") or "vantagecam")
 DISCOVERY_PREFIX = (os.getenv("MQTT_DISCOVERY_PREFIX", "homeassistant").strip().strip("/")
                     or "homeassistant")
@@ -61,7 +62,7 @@ T_HEALTH = {k: f"{PREFIX}/{k}/state" for k in
 T_TIMELINE = f"{PREFIX}/timeline/event"
 HEALTH_POLL_SECONDS = 5
 CAMERA_PROBE_SECONDS = 30
-RTSP_SOURCE = os.getenv("RTSP_SOURCE", "")
+RTSP_SOURCE = secrets_store.get("rtsp_source")  # host/port only
 STREAM_MODE_FILE = os.path.join(CONFIG_DIR, "stream_mode")
 STREAM_PAUSED_FILE = os.path.join(CONFIG_DIR, "stream_paused")
 PID_FILE = os.path.join(CONFIG_DIR, "youtube_restreamer.pid")
@@ -72,7 +73,8 @@ TIMELINE_TYPES = ["boot", "encoder_start", "encoder_fail", "camera_down", "camer
 
 
 def log(msg):
-    print(f"[MQTT] {msg}", flush=True)
+    import redact
+    print(redact.redact(f"[MQTT] {msg}"), flush=True)
 
 
 def configured():

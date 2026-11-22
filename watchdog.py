@@ -59,7 +59,13 @@ MAX_DELAY = int(os.getenv("WATCHDOG_MAX_DELAY", "900"))  # 15 minutes max
 STABILITY_THRESHOLD = int(os.getenv("WATCHDOG_STABILITY_THRESHOLD", "30"))
 
 # RTSP Source (for health checking)
-RTSP_SOURCE = os.getenv("RTSP_SOURCE", "")
+import secrets_store  # noqa: E402  (secrets never come from os.environ directly)
+import redact         # noqa: E402
+import relays         # noqa: E402
+
+# Only used for its host/port (TCP checks) and to log a masked form; probes
+# go through the credential-free camera relay.
+RTSP_SOURCE = secrets_store.get("rtsp_source")
 
 # Verification settings
 # YouTube can take several minutes to auto-start a broadcast after the ingest
@@ -123,12 +129,12 @@ BROADCAST_DESCRIPTION = os.getenv("YOUTUBE_BROADCAST_DESCRIPTION", "")
 COLD_RESTART_MAX_MARGIN = int(os.getenv("WATCHDOG_COLD_RESTART_MAX_MARGIN", "300"))
 
 # The stream key, to look up YouTube's ingest health for OUR stream
-YOUTUBE_KEY = os.getenv("YOUTUBE_KEY", "")
+YOUTUBE_KEY = secrets_store.get("youtube_key")
 
 # YouTube API settings (for setting broadcast to PUBLIC)
 YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID", "")
-YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET", "")
-YOUTUBE_REFRESH_TOKEN = os.getenv("YOUTUBE_REFRESH_TOKEN", "")
+YOUTUBE_CLIENT_SECRET = secrets_store.get("youtube_client_secret")
+YOUTUBE_REFRESH_TOKEN = secrets_store.get("youtube_refresh_token")
 
 # Automatic visibility management: hide the broadcast from the public while it
 # is showing the "We'll Be Right Back" screen, restore it once healthy again.
@@ -140,7 +146,7 @@ OUTAGE_GRACE_SECONDS = int(os.getenv("OUTAGE_GRACE_SECONDS", "120"))
 RECOVERY_GRACE_SECONDS = int(os.getenv("RECOVERY_GRACE_SECONDS", "120"))
 
 # Discord notification settings
-DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
+DISCORD_WEBHOOK_URL = secrets_store.get("discord_webhook_url")
 DISCORD_USER_ID = os.getenv("DISCORD_USER_ID", "")  # For @mention alerts
 
 # Internal paths
@@ -166,6 +172,8 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
+# Console and /config/watchdog.log both pass through the shared redaction
+redact.install_logging_filter()
 
 # ==============================================================================
 #  RTSP SOURCE HEALTH CHECK (NEW)
@@ -198,12 +206,8 @@ def parse_rtsp_url(rtsp_url):
 
 
 def mask_rtsp_url(url):
-    """Mask credentials for logging. Splits on the LAST '@' so no password
-    fragment can leak when the password itself contains '@'."""
-    if not url or '@' not in url:
-        return url
-    protocol = url.split('://', 1)[0] if '://' in url else 'rtsp'
-    return f"{protocol}://***@{url.rsplit('@', 1)[1]}"
+    """rtsp://***:***@host/path - the shared redaction helper's form."""
+    return redact.mask_rtsp_url(url)
 
 
 def check_rtsp_source_health():
@@ -330,7 +334,7 @@ def check_rtsp_with_ffprobe():
         result = subprocess.run(
             ['ffprobe', '-v', 'quiet', '-rtsp_transport', 'tcp',
              '-timeout', '5000000',  # 5 seconds in microseconds
-             '-i', RTSP_SOURCE,
+             '-i', relays.camera_input_url(),
              '-show_entries', 'stream=codec_type',
              '-of', 'json'],
             capture_output=True,

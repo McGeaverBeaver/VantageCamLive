@@ -305,6 +305,10 @@
   table.kv td { padding: 4px 0; vertical-align: top; }
   table.kv td:first-child { color: var(--muted); width: 46%; padding-right: 10px; }
   table.kv td:last-child { text-align: right; font-variant-numeric: tabular-nums; word-break: break-word; }
+  .sec-table td { padding: 7px 0 !important; border-bottom: 1px solid var(--border); }
+  .sec-table .sec-src { font-size: 11px; color: var(--muted); }
+  .sec-table .sec-edit { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; flex-wrap: wrap; }
+  .sec-table .sec-edit input { min-width: 0; flex: 1 1 220px; max-width: 420px; }
   .ok { color: var(--green); } .bad { color: var(--red); } .mid { color: var(--orange); }
 
   .banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 8px;
@@ -895,7 +899,16 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
 
   <!-- ============ SETTINGS ============ -->
   <section class="view" id="view-settings">
-    <div class="view-head"><h1>Settings</h1><p>Effective configuration. Secrets are masked; change these via the container environment.</p></div>
+    <div class="view-head"><h1>Settings</h1><p>Effective configuration. Secrets are masked and can only be replaced here, never read back.</p></div>
+    <div class="panel">
+      <div class="panel-head"><h2>&#128273; Secrets</h2><span class="spacer"></span><span class="muted" id="secStore"></span></div>
+      <div class="panel-body">
+        <p class="muted" style="margin:0 0 10px">Stored in <code>/config/secrets.json</code> (owner-only, chmod 600) or Docker secrets.
+          Saved values are never sent back to the browser - there is no "reveal". Use <b>Replace</b> to set a new value.</p>
+        <table class="kv sec-table" id="tblSecrets"></table>
+        <div id="secEnvWarn" class="muted" style="display:none;margin-top:10px;color:var(--amber,#d29922)"></div>
+      </div>
+    </div>
     <div class="panel"><div class="panel-body"><table class="kv" id="tblConfig"></table></div></div>
   </section>
 </main>
@@ -1678,8 +1691,49 @@ $("btnLogRefresh").addEventListener("click", loadLog);
 $("logName").addEventListener("change", loadLog);
 setInterval(() => { if ($("logAuto").checked && $("view-logs").classList.contains("active")) loadLog(); }, 5000);
 
+// ---------- secrets (write-only) ----------
+const SEC_SOURCE = { store: "secrets.json", docker_secret: "Docker secret", environment: "container variable", unset: "" };
+function renderSecrets(d) {
+  $("secStore").textContent = "";
+  const rows = (d.secrets || []).map(s => {
+    const src = s.source.startsWith("file:") ? s.source.slice(5) : (SEC_SOURCE[s.source] || s.source);
+    const val = s.set ? esc(s.masked) : '<span class="muted">(not set)</span>';
+    const btn = s.editable ? `<button data-sec="${esc(s.name)}">Replace</button>` : '<span class="muted">read-only</span>';
+    return `<tr><td>${esc(s.label)}<div class="sec-src">${esc(s.name)}${src ? " &middot; " + esc(src) : ""}</div></td>
+      <td><code>${val}</code> ${btn}<div class="sec-edit" id="secEdit-${esc(s.name)}" style="display:none">
+        <input type="password" autocomplete="new-password" spellcheck="false" id="secIn-${esc(s.name)}" placeholder="new value (empty = clear)">
+        <button class="primary" data-sec-save="${esc(s.name)}">Save</button><button data-sec-cancel="${esc(s.name)}">Cancel</button></div></td></tr>`;
+  });
+  $("tblSecrets").innerHTML = rows.join("");
+  const leftover = (d.secrets || []).filter(s => s.env_still_set).map(s => s.env);
+  $("secEnvWarn").style.display = leftover.length ? "" : "none";
+  $("secEnvWarn").textContent = leftover.length ? "Still set as container variables (visible in docker inspect / the Unraid template) - " +
+    "they were copied into the secrets store; remove them from the template: " + leftover.join(", ") : "";
+}
+async function loadSecrets() {
+  try { renderSecrets(await api("/api/secrets")); } catch (e) { $("tblSecrets").innerHTML = "<tr><td>Unavailable: " + esc(e.message) + "</td></tr>"; }
+}
+$("tblSecrets").addEventListener("click", async (ev) => {
+  const t = ev.target;
+  if (t.dataset.sec) { $("secEdit-" + t.dataset.sec).style.display = ""; $("secIn-" + t.dataset.sec).focus(); return; }
+  if (t.dataset.secCancel) { $("secIn-" + t.dataset.secCancel).value = ""; $("secEdit-" + t.dataset.secCancel).style.display = "none"; return; }
+  if (t.dataset.secSave) {
+    const name = t.dataset.secSave, input = $("secIn-" + name), value = input.value;
+    if (!value && !confirm("Clear " + name + "? Features that need it will stop working.")) return;
+    if (name === "admin_pass" && !confirm("Change the WebUI password? Your browser will ask you to log in again.")) return;
+    t.disabled = true;
+    try {
+      const d = await api("/api/secrets", { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify({ name, value }) });
+      input.value = "";
+      renderSecrets(d); toast(d.message || "Saved");
+    } catch (e) { toast(e.message, true); t.disabled = false; }
+  }
+});
+
 // ---------- settings ----------
 async function loadConfig() {
+  loadSecrets();
   try {
     const c = await api("/api/config"); const rows = [];
     (function flat(o, p) { for (const [k,v] of Object.entries(o)) {

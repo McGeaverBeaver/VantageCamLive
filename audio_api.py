@@ -13,7 +13,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 CONTROL_FILE = "/config/audio_mode"
 RESTREAMER_PID_FILE = "/config/youtube_restreamer.pid"
-API_KEY = os.getenv("AUDIO_API_KEY")  # Read key from Docker Env
+import secrets_store
+API_KEY = secrets_store.get("audio_api_key") or None  # secrets store (never argv/logs)
 
 def get_audio_mode():
     try:

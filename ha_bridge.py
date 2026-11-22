@@ -41,7 +41,8 @@ STATUS_JSON = os.path.join(CONFIG_DIR, "ha_status.json")
 EVENTS_FILE = os.path.join(CONFIG_DIR, "events.jsonl")
 
 HA_URL = os.getenv("HA_URL", "").strip().rstrip("/")
-HA_TOKEN = os.getenv("HA_TOKEN", "").strip()
+import secrets_store  # noqa: E402
+HA_TOKEN = secrets_store.get("ha_token").strip()
 HA_VERIFY_TLS = os.getenv("HA_VERIFY_TLS", "true").lower() != "false"
 HA_EVENTS = os.getenv("HA_EVENTS", "true").lower() != "false"
 HA_EVENT_PREFIX = (os.getenv("HA_EVENT_PREFIX", "vantagecam").strip() or "vantagecam")
@@ -59,7 +60,8 @@ REQUEST_TIMEOUT = 10
 
 
 def log(msg):
-    print(f"[HA] {msg}", flush=True)
+    import redact
+    print(redact.redact(f"[HA] {msg}"), flush=True)
 
 
 def configured():

@@ -49,6 +49,14 @@ TYPES = {
 }
 
 
+def _redact(text):
+    try:
+        import redact
+        return redact.redact(text)
+    except Exception:
+        return text
+
+
 def record(event_type, message, level=None):
     """Append one event. Never raises - telemetry must not break the caller."""
     try:
@@ -59,7 +67,7 @@ def record(event_type, message, level=None):
             "ts": int(time.time()),
             "type": str(event_type)[:40],
             "level": level,
-            "msg": str(message)[:400],
+            "msg": _redact(str(message))[:400],
         }, separators=(",", ":"))
         with open(EVENTS_FILE, "a") as f:
             f.write(line + "\n")

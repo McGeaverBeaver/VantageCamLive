@@ -19,11 +19,14 @@ services:
       - PGID=100
 
       # --- REQUIRED SETTINGS ---
-      - RTSP_SOURCE=rtsp://user:pass@192.168.1.50:554/stream
-      # ADMIN_USER/ADMIN_PASS secure the Admin WebUI (and MediaMTX RTSP auth).
-      # The WebUI refuses to serve anything while the password is a known default.
+      # SECRETS NEVER GO IN THIS LIST: anything here is visible in
+      # `docker inspect`. The camera URL with credentials, the stream key, the
+      # admin password, tokens and webhooks come from the Docker secrets at the
+      # bottom of this file (or /config/secrets.json, editable in the WebUI
+      # under Settings -> Secrets). See README "Secrets".
+      # A camera URL WITHOUT credentials may stay here:
+      # - RTSP_SOURCE=rtsp://192.168.1.50:554/stream
       - ADMIN_USER=admin
-      - ADMIN_PASS=change_me_please
 
       # --- ADMIN WEBUI (dashboard + stream preview) ---
       - ADMIN_WEBUI_ENABLED=true
@@ -68,8 +71,8 @@ services:
 
       # --- SIMULCAST (optional) ---
       # Comma-separated extra RTMP destinations, each a COMPLETE url including
-      # its own key. A failing destination can never take YouTube down with it.
-      # - SIMULCAST_URLS=rtmp://live-api-s.facebook.com:80/rtmp/FB-KEY,rtmp://ingest.twitch.tv/app/TW-KEY
+      # its own key -> secret "simulcast_urls". A failing destination can never
+      # take YouTube down with it.
 
       # --- AUTOMATIC VISIBILITY (optional, needs the YouTube API creds below) ---
       # Hide the broadcast while the "We'll Be Right Back" screen is up so
@@ -92,7 +95,7 @@ services:
       # HA (vantagecam_camera_down, ...) for notifications. Needs a long-lived
       # access token from your HA profile.
       # - HA_URL=http://homeassistant.local:8123
-      # - HA_TOKEN=eyJhbGciOi...
+      #   (token -> secret "ha_token")
       # - HA_VERIFY_TLS=true          # false for a self-signed certificate
       # - HA_EVENTS=true              # fire timeline entries into HA
       # - HA_EVENT_PREFIX=vantagecam
@@ -111,7 +114,7 @@ services:
       # - MQTT_HOST=192.168.1.10
       # - MQTT_PORT=1883
       # - MQTT_USER=vantagecam
-      # - MQTT_PASS=change_me
+      #   (password -> secret "mqtt_pass")
       # - MQTT_TLS=false
       # - MQTT_PREFIX=vantagecam        # give each camera its own prefix
       # - MQTT_DISCOVERY=true
@@ -121,7 +124,7 @@ services:
       # --- AUDIO CONTROL API (port 9998) ---
       # Require an X-API-Key header on the mute/unmute/music endpoints.
       # Unset = no auth, so keep port 9998 on your LAN.
-      # - AUDIO_API_KEY=some_long_random_string
+      #   (key -> secret "audio_api_key")
 
       # --- DEBUGGING ---
       # - WEATHER_DEBUG=true
@@ -144,8 +147,7 @@ services:
       # - DAY_END_HOUR=20         # When NIGHT mode starts
 
       # --- YOUTUBE SETTINGS ---
-      - YOUTUBE_URL=rtmp://a.rtmp.youtube.com/live2
-      - YOUTUBE_KEY=xxxx-xxxx-xxxx-xxxx
+      - YOUTUBE_URL=rtmp://a.rtmp.youtube.com/live2   # stream key -> secret "youtube_key"
       # - YOUTUBE_BITRATE=4500k
       # - YOUTUBE_WIDTH=2560
       # - YOUTUBE_HEIGHT=1440
@@ -234,7 +236,7 @@ services:
       # 1. Enable Developer Mode in Discord settings -> Advanced
       # 2. Right-click your username -> Copy User ID
       #
-      - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/xxxxx/xxxxx
+      # (webhook URL -> secret "discord_webhook_url")
       - DISCORD_USER_ID=123456789012345678
 
       # =======================================================================
@@ -249,8 +251,8 @@ services:
       # 3. Generate refresh token using OAuth playground
       #
       - YOUTUBE_CLIENT_ID=your_client_id_here
-      - YOUTUBE_CLIENT_SECRET=your_client_secret_here
-      - YOUTUBE_REFRESH_TOKEN=your_refresh_token_here
+      # (client secret + refresh token -> secrets "youtube_client_secret",
+      #  "youtube_refresh_token")
 
     volumes:
       - /mnt/user/appdata/vantagecam:/config
@@ -259,6 +261,28 @@ services:
       - 9998:9998  # Audio API
       - 9999:9999  # Admin WebUI (dashboard + stream preview)
     restart: unless-stopped
+    # Each file holds just the value (chmod 600 on the host). Leave out the
+    # ones you do not use. Mounted at /run/secrets/<name>; the app reads them
+    # from there and never puts them on a command line or in a log.
+    secrets:
+      - rtsp_source        # rtsp://user:pass@192.168.1.50:554/stream
+      - youtube_key        # xxxx-xxxx-xxxx-xxxx
+      - admin_pass
+      # - simulcast_urls
+      # - youtube_client_secret
+      # - youtube_refresh_token
+      # - discord_webhook_url
+      # - ha_token
+      # - mqtt_pass
+      # - audio_api_key
+
+secrets:
+  rtsp_source:
+    file: ./secrets/rtsp_source
+  youtube_key:
+    file: ./secrets/youtube_key
+  admin_pass:
+    file: ./secrets/admin_pass
 
   # ============================================================
   # ALTERNATIVE: Software-only version (no Intel GPU)
@@ -270,9 +294,8 @@ services:
   #   environment:
   #     - PUID=99
   #     - PGID=100
-  #     - RTSP_SOURCE=rtsp://user:pass@192.168.1.50:554/stream
   #     - ADMIN_USER=admin
-  #     - ADMIN_PASS=change_me_please
+  #     # secrets: same "secrets:" list as above
   #     - HARDWARE_ACCEL=false
   #     - SOFTWARE_PRESET=faster
   #     - ENABLE_LOCAL_STREAM=false
@@ -283,7 +306,6 @@ services:
   #     - CAMERA_HEADING=E
   #     # YouTube
   #     - YOUTUBE_URL=rtmp://a.rtmp.youtube.com/live2
-  #     - YOUTUBE_KEY=xxxx-xxxx-xxxx-xxxx
   #     # Self-healing
   #     - WATCHDOG_ENABLED=true
   #     - WATCHDOG_STATUS_URL=https://yourdomain.com/youtube_status.php

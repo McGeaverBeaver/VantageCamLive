@@ -51,6 +51,9 @@ import ingest_probe
 import youtube_api
 import sponsors
 import events
+import redact
+import relays
+import secrets_store
 
 # ==============================================================================
 #  CONFIGURATION
@@ -59,14 +62,25 @@ import events
 CONFIG_DIR = os.getenv("VANTAGECAM_CONFIG_DIR", "/config")
 
 ADMIN_USER = os.getenv("ADMIN_USER", "cam_admin")
-ADMIN_PASS = os.getenv("ADMIN_PASS", "")
+
+
+def _admin_pass():
+    # Read at use time: a password replaced in the Secrets panel applies at once
+    return secrets_store.get("admin_pass")
+
 ADMIN_PORT = int(os.getenv("ADMIN_PORT", "9999"))
 ADMIN_BIND = os.getenv("ADMIN_BIND", "0.0.0.0")
 
 # Passwords that ship in examples/templates - never accept them.
 _KNOWN_DEFAULT_PASSWORDS = {"", "your_secure_password", "change_me_please"}
 
-RTSP_SOURCE = os.getenv("RTSP_SOURCE", "")
+
+
+def _rtsp_source():
+    """The camera URL (may hold credentials). Only MediaMTX ever gets it, via
+    relays.py; FFmpeg here reads relays.camera_input_url() instead."""
+    return secrets_store.get("rtsp_source")
+
 SCALING_MODE = os.getenv("SCALING_MODE", "fill")
 WEATHER_ENABLED = os.getenv("WEATHER_ENABLED", "true").lower() == "true"
 
@@ -75,7 +89,11 @@ WEATHER_ENABLED = os.getenv("WEATHER_ENABLED", "true").lower() == "true"
 DAY_NIGHT_MODE = os.getenv("DAY_NIGHT_MODE", "sun").strip().lower()
 SCALE_TL = os.getenv("SCALE_TL", "500")
 SCALE_TR = os.getenv("SCALE_TR", "400")
-YOUTUBE_KEY = os.getenv("YOUTUBE_KEY", "")
+
+
+def _youtube_key():
+    return secrets_store.get("youtube_key")
+
 YOUTUBE_WIDTH = os.getenv("YOUTUBE_WIDTH", "2560")
 YOUTUBE_HEIGHT = os.getenv("YOUTUBE_HEIGHT", "1440")
 HARDWARE_ACCEL = os.getenv("HARDWARE_ACCEL", "true").lower() == "true"
@@ -119,13 +137,8 @@ LOG_FILES = {
 
 
 def _scrub_secrets(line):
-    """Redact the stream key and RTSP credentials from log lines before they
-    reach the browser (ffmpeg prints output URLs in error messages)."""
-    if YOUTUBE_KEY:
-        line = line.replace(YOUTUBE_KEY, "[REDACTED]")
-    # Greedy match through the LAST '@' so '@' inside the password is covered
-    line = re.sub(r"(rtsps?://)[^/\s]+@", r"\1****@", line)
-    return line
+    """Mask credentials in log lines before they reach the browser."""
+    return redact.redact(line)
 
 # Preview scratch lives in shared memory so it never wears the config disk
 PREVIEW_DIR = "/dev/shm/vantagecam_preview" if os.path.isdir("/dev/shm") else "/tmp/vantagecam_preview"
@@ -149,7 +162,7 @@ FLASH_OFF_DURATION = os.getenv("FLASH_OFF_DURATION", "0.3")
 
 
 def log(msg):
-    print(f"[Admin] {msg}", flush=True)
+    print(redact.redact(f"[Admin] {msg}"), flush=True)
 
 
 # ==============================================================================
@@ -255,12 +268,13 @@ cpu_sampler = CpuSampler()
 class RtspProbe:
     """Cached TCP reachability check of the camera (never hammers it)."""
 
-    def __init__(self, source, ttl=5.0):
+    def __init__(self, source_fn, ttl=5.0):
         self.ttl = ttl
         self.lock = threading.Lock()
         self.last = 0.0
         self.state = "unknown"
-        self.host, self.port = self._parse(source)
+        self.source_fn = source_fn
+        self.host, self.port = None, None
 
     @staticmethod
     def _parse(url):
@@ -278,6 +292,8 @@ class RtspProbe:
         return hostport or None, 554
 
     def check(self):
+        # Re-resolved every time so a camera URL replaced in the WebUI is used
+        self.host, self.port = self._parse(self.source_fn())
         if not self.host:
             return "unknown"
         with self.lock:
@@ -293,7 +309,7 @@ class RtspProbe:
             return self.state
 
 
-rtsp_probe = RtspProbe(RTSP_SOURCE)
+rtsp_probe = RtspProbe(_rtsp_source)
 
 
 def parse_progress():
@@ -496,8 +512,8 @@ def camera_snapshot(force=False):
         fresh = now - _snap_cache["at"] < SNAPSHOT_TTL
         if not force and fresh and os.path.exists(path):
             return path
-        if not RTSP_SOURCE:
-            _snap_cache["error"] = "RTSP_SOURCE is not set"
+        if not _rtsp_source():
+            _snap_cache["error"] = "no camera URL is configured"
             return None
         if not force and now - _snap_cache["failed_at"] < SNAPSHOT_FAIL_COOLDOWN:
             # Still in the cooldown after a failure: serve the last good frame
@@ -517,7 +533,7 @@ def camera_snapshot(force=False):
                "-fflags", "+genpts+discardcorrupt",
                "-err_detect", "ignore_err",
                "-timeout", "8000000",
-               "-i", RTSP_SOURCE,
+               "-i", relays.camera_input_url(),
                "-frames:v", "1", "-q:v", "4", "-an", tmp]
         try:
             proc = subprocess.run(cmd, stdout=subprocess.DEVNULL,
@@ -675,7 +691,7 @@ class PreviewManager:
                 "-fflags", "+genpts+discardcorrupt",
                 "-err_detect", "ignore_err",
                 "-timeout", "3000000",
-                "-i", RTSP_SOURCE,
+                "-i", relays.camera_input_url(),
             ]
             if SCALING_MODE == "fill":
                 base = (f"[0:v]fps={fps},scale={canvas_w}:{canvas_h}:"
@@ -767,8 +783,8 @@ class PreviewManager:
                     self.last_access = time.monotonic()
                     return True, "already running"
                 self._stop_locked()
-            if source == "camera" and not RTSP_SOURCE:
-                return False, "RTSP_SOURCE is not configured"
+            if source == "camera" and not _rtsp_source():
+                return False, "no camera URL is configured"
 
             os.makedirs(PREVIEW_DIR, exist_ok=True)
             try:
@@ -1084,7 +1100,7 @@ def build_status():
     except (OSError, ValueError):
         pass
 
-    direct_mode = bool(YOUTUBE_KEY) and not ENABLE_LOCAL_STREAM
+    direct_mode = bool(_youtube_key()) and not ENABLE_LOCAL_STREAM
 
     hold_remaining = 0
     try:
@@ -1120,7 +1136,7 @@ def build_status():
             "pid": pid,
             "uptime_seconds": int(now - started) if started else 0,
             "direct_youtube_mode": direct_mode,
-            "youtube_configured": bool(YOUTUBE_KEY),
+            "youtube_configured": bool(_youtube_key()),
             "local_stream_enabled": ENABLE_LOCAL_STREAM,
             "fallback_enabled": FALLBACK_ENABLED,
             "encoder": encoder_mode,
@@ -1129,7 +1145,7 @@ def build_status():
             "progress": parse_progress(),
         },
         "camera": {
-            "rtsp_configured": bool(RTSP_SOURCE),
+            "rtsp_configured": bool(_rtsp_source()),
             "rtsp_status": rtsp_probe.check(),
             # An <img> onerror cannot read a JSON body, so the Preview bus's
             # real failure reason has to travel on the status poll instead.
@@ -1348,7 +1364,7 @@ def youtube_broadcast_info(force=False):
                         "YOUTUBE_REFRESH_TOKEN to control the broadcast from here."}
     with _youtube_lock:
         try:
-            snap = youtube_api.snapshot(stream_key=YOUTUBE_KEY, max_age=0 if force else None)
+            snap = youtube_api.snapshot(stream_key=_youtube_key(), max_age=0 if force else None)
         except Exception as e:                       # never break /api/status
             return {"configured": True, "available": False, "kind": "api_error",
                     "note": f"YouTube poll failed: {e}"}
@@ -1369,9 +1385,9 @@ def _inspect_stream_key():
     and the ingest closes the session - which looks identical to every other
     publishing failure. This catches that in one glance.
     """
-    key = YOUTUBE_KEY
+    key = _youtube_key()
     if not key:
-        return {"configured": False, "ok": None, "note": "YOUTUBE_KEY is not set"}
+        return {"configured": False, "ok": None, "note": "no YouTube stream key is set"}
     stripped = key.strip()
     problems = []
     if key != stripped:
@@ -1398,21 +1414,21 @@ def build_config_view():
     def mask(value):
         return "•••• (set)" if value else "(not set)"
 
-    def mask_rtsp(url):
-        if not url:
-            return "(not set)"
-        return re.sub(r"//[^@/]+@", "//****:****@", url)
+    def masked(name):
+        return secrets_store.masked(name) or "(not set)"
 
     return {
-        "rtsp_source": mask_rtsp(RTSP_SOURCE),
+        "rtsp_source": masked("rtsp_source"),
+        "camera_input": relays.camera_input_url() if _rtsp_source() else "(not set)",
         "scaling_mode": SCALING_MODE,
         "hardware_accel": HARDWARE_ACCEL,
         "encoder_active": read_text(ENCODER_MODE_FILE, "unknown"),
         "resolution": f"{YOUTUBE_WIDTH}x{YOUTUBE_HEIGHT}",
         "youtube_url": os.getenv("YOUTUBE_URL", "rtmp://a.rtmp.youtube.com/live2"),
-        "youtube_key": mask(YOUTUBE_KEY),
+        "youtube_key": masked("youtube_key"),
+        "simulcast_urls": masked("simulcast_urls"),
         "youtube_bitrate": os.getenv("YOUTUBE_BITRATE", "4500k"),
-        "direct_youtube_mode": bool(YOUTUBE_KEY) and not ENABLE_LOCAL_STREAM,
+        "direct_youtube_mode": bool(_youtube_key()) and not ENABLE_LOCAL_STREAM,
         "enable_local_stream": ENABLE_LOCAL_STREAM,
         "fallback_enabled": FALLBACK_ENABLED,
         "weather_enabled": WEATHER_ENABLED,
@@ -1424,9 +1440,9 @@ def build_config_view():
         "alerts_update_interval": os.getenv("ALERTS_UPDATE_INTERVAL", "900"),
         "watchdog_enabled": WATCHDOG_ENABLED,
         "watchdog_status_url": os.getenv("WATCHDOG_STATUS_URL", "(not set)"),
-        "discord_webhook": mask(os.getenv("DISCORD_WEBHOOK_URL", "")),
-        "youtube_api": mask(os.getenv("YOUTUBE_REFRESH_TOKEN", "")),
-        "audio_api_key": mask(os.getenv("AUDIO_API_KEY", "")),
+        "discord_webhook": mask(secrets_store.get("discord_webhook_url")),
+        "youtube_api": mask(secrets_store.get("youtube_refresh_token")),
+        "audio_api_key": mask(secrets_store.get("audio_api_key")),
         "preview": {
             "fps": PREVIEW_FPS,
             "width": PREVIEW_WIDTH,
@@ -1454,8 +1470,62 @@ MIME_BY_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".html": "text/html; charset=utf-8"}
 
 
+# ==============================================================================
+#  SECRETS (write-only from the browser's point of view)
+# ==============================================================================
+
+# Whether the stream key existed when start.sh booted: it decides direct vs
+# MediaMTX mode once, so adding the first key needs a container restart.
+_BOOT_HAD_YOUTUBE_KEY = bool(secrets_store.get("youtube_key"))
+
+
+def secrets_view():
+    """Masked description of every secret. Values are never included and
+    there is deliberately no 'reveal': a saved secret never leaves the box."""
+    return {"store": secrets_store.SECRETS_FILE, "secrets": secrets_store.describe()}
+
+
+def replace_secret(name, value):
+    """Store a new value; returns (ok, message, http_status)."""
+    if name not in secrets_store.BY_NAME:
+        return False, "unknown secret", 404
+    if not isinstance(value, str):
+        return False, "value must be a string", 400
+    current = next(i for i in secrets_store.describe() if i["name"] == name)
+    if not current["editable"]:
+        return False, ("this secret comes from a Docker secret file and cannot be "
+                       "changed here - replace the file instead"), 409
+    try:
+        secrets_store.set_secret(name, value)
+    except ValueError as e:
+        return False, f"not saved: the value {e}", 400
+    except OSError as e:
+        return False, f"could not write the secrets store ({e.strerror})", 500
+    log(f"Secret '{name}' {'replaced' if value else 'cleared'} from the WebUI")
+    try:
+        events.record("secret", f"Secret '{name}' {'replaced' if value else 'cleared'} from the WebUI", "info")
+    except Exception:
+        pass
+    try:
+        relays.render()   # MediaMTX hot-reloads; the RTMP relay re-reads its file
+    except OSError as e:
+        log(f"Relay config refresh failed ({e.strerror})")
+    applies = secrets_store.BY_NAME[name][4]
+    if name == "youtube_key" and value and not _BOOT_HAD_YOUTUBE_KEY:
+        return True, "Saved. Restart the container to start the YouTube leg.", 200
+    if applies == "encoder":
+        if get_broadcast_pid() or get_compositor_pid():
+            ok, _ = signal_broadcast_restart(f"secret '{name}' replaced")
+            return True, ("Saved - the encoder is restarting with it." if ok else
+                          "Saved - applies on the next encoder start."), 200
+        return True, "Saved - applies on the next encoder start.", 200
+    if applies == "immediate":
+        return True, "Saved - in effect now (your browser will ask you to log in again).", 200
+    return True, "Saved - restart the container to apply it.", 200
+
+
 def password_is_usable():
-    return ADMIN_PASS not in _KNOWN_DEFAULT_PASSWORDS
+    return _admin_pass() not in _KNOWN_DEFAULT_PASSWORDS
 
 
 class AdminHandler(BaseHTTPRequestHandler):
@@ -1486,7 +1556,9 @@ class AdminHandler(BaseHTTPRequestHandler):
                          "frame-src https://www.youtube-nocookie.com https://www.youtube.com")
 
     def send_json(self, data, status=200):
-        body = json.dumps(data).encode()
+        # Last line of defence: no API response can carry a credential, even
+        # one that slipped into an error message or a state file.
+        body = json.dumps(redact.redact_obj(data)).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -1509,9 +1581,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             body = (b"<html><body style='font-family:sans-serif;background:#111;color:#eee;"
                     b"display:flex;align-items:center;justify-content:center;height:100vh'>"
                     b"<div style='max-width:540px'><h2>&#128274; Admin WebUI is locked</h2>"
-                    b"<p>Set a real <code>ADMIN_PASS</code> (and <code>ADMIN_USER</code>) "
-                    b"environment variable on the container, then restart it. The default/"
-                    b"empty password is rejected on purpose.</p></div></body></html>")
+                    b"<p>Set a real admin password - <code>admin_pass</code> in "
+                    b"<code>/config/secrets.json</code>, a Docker secret <code>admin_pass</code>, "
+                    b"or the <code>ADMIN_PASS</code> variable - then restart the container. The "
+                    b"default/empty password is rejected on purpose.</p></div></body></html>")
             self.send_bytes(body, "text/html; charset=utf-8", 503)
             return False
         header = self.headers.get("Authorization", "")
@@ -1520,7 +1593,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 decoded = base64.b64decode(header[6:], validate=True).decode("utf-8")
                 user, _, password = decoded.partition(":")
                 user_ok = hmac.compare_digest(user.encode(), ADMIN_USER.encode())
-                pass_ok = hmac.compare_digest(password.encode(), ADMIN_PASS.encode())
+                pass_ok = hmac.compare_digest(password.encode(), _admin_pass().encode())
                 if user_ok and pass_ok:
                     return True
             except (ValueError, UnicodeDecodeError):
@@ -1561,6 +1634,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._serve_ui()
         elif path == "/api/status":
             self.send_json(build_status())
+        elif path == "/api/secrets":
+            self.send_json(secrets_view())
         elif path == "/api/config":
             self.send_json(build_config_view())
         elif path == "/api/preview/stream":
@@ -1582,7 +1657,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             # Everything YouTube knows about the channel's live setup, plus
             # the watchdog's verdict - for the Diagnostics page and support.
             try:
-                self.send_json(youtube_api.diagnostics(stream_key=YOUTUBE_KEY))
+                self.send_json(youtube_api.diagnostics(stream_key=_youtube_key()))
             except Exception as e:
                 self.send_json({"error": f"diagnostics failed: {e}"}, 500)
         elif path == "/api/scenes":
@@ -1782,6 +1857,24 @@ class AdminHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
 
+        if path == "/api/secrets":
+            # JSON only: a cross-site HTML form cannot send application/json
+            # without a CORS preflight, which this server never grants.
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                self.send_json({"ok": False, "message": "send application/json"}, 415)
+                return
+            body = self._read_body(limit=64 * 1024)
+            try:
+                req = json.loads(body or b"{}")
+            except ValueError:
+                req = None
+            if not isinstance(req, dict):
+                self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+                return
+            ok, msg, status = replace_secret(str(req.get("name", "")), req.get("value"))
+            self.send_json({"ok": ok, "message": msg, **secrets_view()}, status)
+            return
         if path == "/api/preview/start":
             source = (query.get("source") or ["auto"])[0]
             ok, msg = preview.start(source)
