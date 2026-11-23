@@ -1479,6 +1479,7 @@ compiled in. Anything not listed here is internal and not configurable.
 | `VAAPI_DEVICE` | `/dev/dri/renderD128` | GPU device |
 | `HW_DECODE` | `auto` | Decode and scale the camera on the GPU as well (VAAPI), not only encode. `auto` probes the camera at startup and falls back to CPU decode if the GPU can't decode it; `false` always decodes on the CPU |
 | `GPU_OVERLAYS` | `auto` | Blend the overlays on the GPU too (`overlay_vaapi`), so frames never leave the GPU between decode and encode. `auto` probes the full pipeline at startup and falls back to CPU blending if the GPU can't do it; `false` always blends on the CPU |
+| `YOUTUBE_QUALITY` | `22` | QVBR quality target for the VAAPI YouTube encode (lower = sharper, more bits), capped at `YOUTUBE_BITRATE`. If the driver has no QVBR, VBR at ~83% of `YOUTUBE_BITRATE` is used |
 | `SOFTWARE_PRESET` | `faster` | x264 preset — only used when `HARDWARE_ACCEL=false` |
 | `SOFTWARE_CRF` | `23` | x264 quality, lower is better — only used when `HARDWARE_ACCEL=false` |
 | `SCALING_MODE` | `fill` | `fill` zooms/crops to 16:9, `fit` letterboxes |

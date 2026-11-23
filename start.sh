@@ -437,6 +437,41 @@ check_vaapi() {
     else log "Software encoding mode"; return 1; fi
 }
 
+# kbps integer from "14500k" / "14M" / "14500000"
+to_kbps() {
+    local v="${1,,}"
+    case "$v" in
+        *k) echo "${v%k}" ;;
+        *m) echo "$(( ${v%m} * 1000 ))" ;;
+        *)  echo "$(( v / 1000 ))" ;;
+    esac
+}
+
+# Rate control for every YouTube-bound h264_vaapi encode, set explicitly
+# rather than left to "auto". QVBR (quality-targeted, capped at the bitrate)
+# keeps detail on easy scenes instead of letting the bitrate collapse; drivers
+# without QVBR get VBR at ~83% of the cap. Best-quality preset, High profile,
+# 2 B-frames (FFmpeg drops them with a warning if the driver can't).
+# YOUTUBE_QUALITY is the QVBR quality target (lower = sharper/more bits).
+YOUTUBE_QUALITY="${YOUTUBE_QUALITY:-22}"
+YT_VAAPI_CODEC=""
+choose_youtube_rate_control() {
+    local max_k buf_k common
+    max_k=$(to_kbps "$YOUTUBE_BITRATE"); [ "$max_k" -gt 0 ] 2>/dev/null || max_k=4500
+    buf_k=$(( max_k * 2 ))
+    common="-c:v h264_vaapi -profile:v high -compression_level 1 -bf 2 -g 60"
+    if ffmpeg -hide_banner -v error -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
+            -f lavfi -i testsrc2=s=1280x720:r=20 -t 1 -vf 'format=nv12,hwupload' \
+            $common -rc_mode QVBR -global_quality "$YOUTUBE_QUALITY" -b:v ${max_k}k -maxrate ${max_k}k -bufsize ${buf_k}k \
+            -f null - >/dev/null 2>&1; then
+        YT_VAAPI_CODEC="$common -rc_mode QVBR -global_quality $YOUTUBE_QUALITY -b:v ${max_k}k -maxrate ${max_k}k -bufsize ${buf_k}k"
+        log "[Encoder] h264_vaapi QVBR q=$YOUTUBE_QUALITY, cap ${max_k}k"
+    else
+        YT_VAAPI_CODEC="$common -rc_mode VBR -b:v $(( max_k * 83 / 100 ))k -maxrate ${max_k}k -bufsize ${buf_k}k"
+        log "[Encoder] driver rejected QVBR - h264_vaapi VBR $(( max_k * 83 / 100 ))k, cap ${max_k}k"
+    fi
+}
+
 # Record the encoder actually in use (after VAAPI auto-fallback) for the WebUI
 record_encoder_mode() {
     if [ "$HARDWARE_ACCEL" = "true" ]; then echo "vaapi" > "$WORKDIR/encoder_mode"; else echo "software" > "$WORKDIR/encoder_mode"; fi
@@ -525,6 +560,7 @@ generate_music_playlist() {
 log "--- 1. Checking Hardware Acceleration ---"
 check_vaapi
 record_encoder_mode
+[ "$HARDWARE_ACCEL" = "true" ] && choose_youtube_rate_control
 
 log "--- 2. Checking Weather Icons ---"
 cat <<'EOF' > /tmp/download_icons.py
@@ -820,6 +856,39 @@ if [ -n "$MQTT_HOST" ]; then
     ) &
 fi
 
+# --- Output bitrate monitor: logs what actually goes to YouTube every 30s and
+# warns when it stays under 40% of the configured bitrate for 5 minutes on the
+# camera (the BRB still image is expected to be low). Read-only: it never
+# restarts anything.
+if [ "$HAS_YOUTUBE_KEY" = "true" ]; then
+    (
+        target_k=$(to_kbps "$YOUTUBE_BITRATE"); [ "$target_k" -gt 0 ] 2>/dev/null || target_k=4500
+        low_since=0; warned=0; prev_size=""
+        while true; do
+            sleep 30
+            # The progress file's "bitrate=" is an average since the encoder
+            # started; the change in total_size over the last 30s is what is
+            # going out now.
+            size=$(grep '^total_size=' "$FFMPEG_PROGRESS_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2)
+            case "$size" in ''|*[!0-9]*) prev_size=""; continue ;; esac
+            if [ -z "$prev_size" ] || [ "$size" -lt "$prev_size" ]; then prev_size=$size; continue; fi
+            br_k=$(( (size - prev_size) * 8 / 1000 / 30 )); prev_size=$size
+            [ "$(cat "$STREAM_MODE_FILE" 2>/dev/null)" = "normal" ] || { low_since=0; warned=0; continue; }
+            log "[Bitrate] output ${br_k} kbps (target ${target_k} kbps)"
+            if [ "$br_k" -lt $(( target_k * 40 / 100 )) ]; then
+                [ "$low_since" = "0" ] && low_since=$(date +%s)
+                if [ "$warned" = "0" ] && [ $(( $(date +%s) - low_since )) -ge 300 ]; then
+                    log "[Bitrate] WARNING: output under 40% of ${target_k} kbps for 5 minutes (now ${br_k} kbps)"
+                    record_event "bitrate_low" "warn" "Output bitrate ${br_k} kbps, under 40% of ${target_k} kbps for 5 minutes"
+                    warned=1
+                fi
+            else
+                low_since=0; warned=0
+            fi
+        done
+    ) &
+fi
+
 # ==============================================================================
 #  MAIN STREAM ENCODING
 # ==============================================================================
@@ -837,10 +906,10 @@ fi
 
 if [ "$SCALING_MODE" = "fill" ]; then
     CAMERA_FILTER="[0:v]scale=2560:1440:force_original_aspect_ratio=increase:flags=bicubic,crop=2560:1440,format=yuv420p[base]"
-    CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,hwdownload,format=nv12,crop=2560:1440,format=yuv420p[base]"
+    CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:mode=hq:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,hwdownload,format=nv12,crop=2560:1440,format=yuv420p[base]"
 else
     CAMERA_FILTER="[0:v]scale=2560:1440:force_original_aspect_ratio=decrease:flags=bicubic,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
-    CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
+    CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:mode=hq:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
 fi
 # Three ways to build the camera picture, best first:
 #   gpu   - decode, scale, letterbox AND overlay blending on VAAPI; frames stay
@@ -881,11 +950,11 @@ build_camera_filter_gpu() {
             w=$cw; h=$(( (CAM_H * cw / CAM_W) / 2 * 2 ))
         fi
         if [ "$w" = "$cw" ] && [ "$h" = "$ch" ]; then
-            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${cw}:h=${ch}:format=nv12[base]"
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${cw}:h=${ch}:mode=hq:format=nv12[base]"
         else
             # No VAAPI crop in FFmpeg 6.1: the crop is a plain copy on the CPU
             # (no blending), then the frame goes back up for the overlays.
-            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${w}:h=${h}:format=nv12,hwdownload,format=nv12,crop=${cw}:${ch},hwupload[base]"
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${w}:h=${h}:mode=hq:format=nv12,hwdownload,format=nv12,crop=${cw}:${ch},hwupload[base]"
         fi
     else
         # fit: the smaller scale factor, centred, black bars from xstack_vaapi
@@ -895,13 +964,17 @@ build_camera_filter_gpu() {
             h=$ch; w=$(( (CAM_W * ch / CAM_H) / 2 * 2 ))
         fi
         if [ "$w" = "$cw" ] && [ "$h" = "$ch" ]; then
-            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${cw}:h=${ch}:format=nv12[base]"
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${cw}:h=${ch}:mode=hq:format=nv12[base]"
         else
             x=$(( (cw - w) / 4 * 2 )); y=$(( (ch - h) / 4 * 2 ))
-            # The 2x2 black tile in the far corner sets the canvas to 2560x1440;
-            # fill=black paints the bars. It is one frame, uploaded once
-            # (stack inputs hold their last frame after EOF).
-            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${w}:h=${h}:format=nv12[camsc];color=c=black:s=2x2:r=1:d=1,format=nv12,hwupload[corner];[camsc][corner]xstack_vaapi=inputs=2:layout=${x}_${y}|$((cw-2))_$((ch-2)):fill=black[base]"
+            # A 16x16 tile in the far corner sets the canvas to 2560x1440 and
+            # fill=black paints the bars. The tile is cut from the camera itself
+            # (shrunk, then blacked out by procamp) so both xstack inputs share
+            # the camera's frame rate and timestamps. A separate constant source
+            # had a different rate, which left the output frame rate unknown:
+            # h264_vaapi then budgeted bits for a 90 kHz "frame rate" and the
+            # stream fell to well under 1 Mbps.
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${w}:h=${h}:mode=hq:format=nv12,split=2[camsc][camt];[camt]scale_vaapi=w=16:h=16:format=nv12,procamp_vaapi=b=-100:c=0:s=0[corner];[camsc][corner]xstack_vaapi=inputs=2:layout=${x}_${y}|$((cw-16))_$((ch-16)):fill=black[base]"
         fi
     fi
 }
@@ -911,10 +984,16 @@ build_camera_filter_gpu() {
 # Exercises the exact chain the broadcast will use. Logs why on failure.
 probe_graph() {
     local probe_log="$RUNTIME_DIR/gpu_probe.log" rc=0
-    timeout 30 ffmpeg -hide_banner -v error -nostdin -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
+    timeout 30 ffmpeg -hide_banner -v info -nostdin -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
         $HWDEC_INPUT_ARGS $RTSP_INPUT_BASE -i "$1" $2 -an -frames:v 40 \
         -filter_complex "$3" -map "[out]" -c:v h264_vaapi -f null - >"$probe_log" 2>&1 || rc=1
-    [ "$rc" = "1" ] && tail -n 3 "$probe_log" 2>/dev/null | scrub_key | while IFS= read -r _l; do log "[GPU]   $_l"; done
+    # The encoder must know the frame rate, or its rate control budgets bits
+    # for the wrong rate (the output stream line then has no "NN fps").
+    if [ "$rc" = "0" ] && ! sed -n '/^Output #0/,$p' "$probe_log" | grep -E "Stream #0:0.*Video: h264" | grep -qE "[0-9.]+ fps"; then
+        log "[GPU]   encoder would not know the frame rate on this pipeline"
+        rc=2
+    fi
+    [ "$rc" = "1" ] && grep -iE "error|fail|invalid|not support" "$probe_log" | tail -n 3 2>/dev/null | scrub_key | while IFS= read -r _l; do log "[GPU]   $_l"; done
     rm -f "$probe_log"
     return $rc
 }
@@ -1116,13 +1195,13 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         log "Pipeline: $(describe_composite)" >&2
         if [ "$COMPOSITE_MODE" = "gpu" ]; then
             # Already a VAAPI surface: no download/upload anywhere
-            local final_filters="${FILTER_CHAIN};[${LAST_V}]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12[vfinal]"
+            local final_filters="${FILTER_CHAIN};[${LAST_V}]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:mode=hq:format=nv12[vfinal]"
             local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
-            local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
+            local video_codec="$YT_VAAPI_CODEC"
         elif [ "$HARDWARE_ACCEL" = "true" ]; then
-            local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}[vfinal]"
+            local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:mode=hq[vfinal]"
             local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
-            local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
+            local video_codec="$YT_VAAPI_CODEC"
         else
             local final_filters="${FILTER_CHAIN};[${LAST_V}]scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=yuv420p[vfinal]"
             local hw_init=""
@@ -1157,9 +1236,9 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         local BRB_INPUT_OPTS="-loop 1 -re -i $FALLBACK_IMAGE"
 
         if [ "$HARDWARE_ACCEL" = "true" ]; then
-            local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}[vfinal]"
+            local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:mode=hq[vfinal]"
             local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
-            local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
+            local video_codec="$YT_VAAPI_CODEC"
         else
             local final_filters="${FILTER_CHAIN};[${LAST_V}]scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=yuv420p[vfinal]"
             local hw_init=""
@@ -1520,10 +1599,10 @@ else
                 # The composed stream is our own H.264, which every VAAPI GPU
                 # decodes: keep it on the GPU end to end (CPU fallback below).
                 if [ "$HW_DECODE" != "false" ]; then
-                    YT_FILTERS="scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12"
+                    YT_FILTERS="scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:mode=hq:format=nv12"
                     YT_HW_INIT="$YT_HW_INIT $HWDEC_INPUT_ARGS"
                 fi
-                YT_CODEC="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
+                YT_CODEC="$YT_VAAPI_CODEC"
             else
                 YT_FILTERS="scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT}"
                 YT_HW_INIT=""
@@ -1584,7 +1663,7 @@ else
                 if [ "$HARDWARE_ACCEL" = "true" ] && [ "$YT_FILTERS" != "scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12,hwupload" ] \
                     && [ $(( $(date +%s) - YT_START )) -lt 10 ] && ! is_paused \
                     && timeout 10 ffprobe -v error -rtsp_transport tcp -i "$LOCAL_URL" >/dev/null 2>&1 \
-                    && ! probe_hw_decode "$LOCAL_URL" "[0:v]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12[out]"; then
+                    && ! probe_hw_decode "$LOCAL_URL" "[0:v]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:mode=hq:format=nv12[out]"; then
                     log "[Restreamer] Leg died at once with VAAPI decode - decoding on the CPU from now on"
                     YT_FILTERS="scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12,hwupload"
                     YT_HW_INIT="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
