@@ -534,7 +534,9 @@ def camera_snapshot(force=False):
                "-err_detect", "ignore_err",
                "-timeout", "8000000",
                "-i", relays.camera_input_url(),
-               "-frames:v", "1", "-q:v", "4", "-an", tmp]
+               # -f: the ".tmp" name has no extension FFmpeg can infer a
+               # format from ("Error opening output files: Invalid argument")
+               "-frames:v", "1", "-q:v", "4", "-an", "-f", "mjpeg", tmp]
         try:
             proc = subprocess.run(cmd, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, timeout=25)
