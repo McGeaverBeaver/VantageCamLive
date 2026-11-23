@@ -842,62 +842,176 @@ else
     CAMERA_FILTER="[0:v]scale=2560:1440:force_original_aspect_ratio=decrease:flags=bicubic,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
     CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
 fi
-# CAMERA_FILTER_HW keeps the expensive part on the GPU: the camera is decoded
-# by VAAPI (-hwaccel_output_format vaapi) and scaled by scale_vaapi, and only
-# the already-downscaled 2560x1440 frame comes back to system memory, where
-# the overlays (PNG with alpha) are blended before hwupload -> h264_vaapi.
-# The BRB image is never a VAAPI surface, so the fallback keeps CAMERA_FILTER.
+# Three ways to build the camera picture, best first:
+#   gpu   - decode, scale, letterbox AND overlay blending on VAAPI; frames stay
+#           on the GPU from decode to h264_vaapi (CAMERA_FILTER_GPU + overlay_vaapi)
+#   hwdec - decode + scale on VAAPI, overlays blended on the CPU (CAMERA_FILTER_HW)
+#   cpu   - everything but the encode on the CPU (CAMERA_FILTER)
+# The BRB image is never a VAAPI surface, so the fallback always uses CAMERA_FILTER.
 HWDEC_INPUT_ARGS="-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi"
+# GPU_OVERLAYS=false stops at "hwdec"; HW_DECODE=false goes straight to "cpu".
+GPU_OVERLAYS="${GPU_OVERLAYS:-auto}"
+COMPOSITE_MODE="cpu"
+COMPOSITE_DECIDED=0
+COMPOSITE_CEILING="gpu"
+CAM_W=0; CAM_H=0
+CAMERA_FILTER_GPU=""
 
-# Decides once per container whether the camera can be decoded on the GPU:
-# HW_DECODE_ACTIVE=true|false, HW_DECODE_DECIDED=1 once a real probe ran.
-# The probe runs the exact decode+scale chain against the camera relay; if
-# the GPU cannot decode the codec, FFmpeg hands software frames to scale_vaapi
-# and the probe fails instead of the broadcast.
-HW_DECODE_ACTIVE="false"
-HW_DECODE_DECIDED=0
-decide_hw_decode() {
-    [ "$HW_DECODE_DECIDED" = "1" ] && return 0
-    if [ "$HARDWARE_ACCEL" != "true" ] || [ "$HW_DECODE" = "false" ]; then
-        HW_DECODE_ACTIVE="false"; HW_DECODE_DECIDED=1; return 0
-    fi
-    # Camera not up yet: try GPU decode optimistically; the startup failure
-    # path below drops to CPU decode if it does not work out.
-    if ! camera_relay_ready; then HW_DECODE_ACTIVE="true"; return 0; fi
-    if probe_hw_decode "$CAMERA_INPUT_URL" "${CAMERA_FILTER_HW};[base]format=nv12,hwupload[out]"; then
-        HW_DECODE_ACTIVE="true"
-        log "[GPU] Camera decode + scale on VAAPI ($VAAPI_DEVICE)"
-    else
-        HW_DECODE_ACTIVE="false"
-        log "[GPU] VAAPI could not decode the camera - decoding on the CPU instead (encode stays on VAAPI)"
-    fi
-    HW_DECODE_DECIDED=1
+# Camera size from the relay; the GPU letterbox needs it (no pad_vaapi in FFmpeg 6.1)
+probe_camera_size() {
+    local wh
+    wh=$(timeout 15 ffprobe -v error -rtsp_transport tcp -timeout 5000000 -select_streams v:0 \
+        -show_entries stream=width,height -of csv=p=0:s=x "$CAMERA_INPUT_URL" 2>/dev/null | head -n 1)
+    case "$wh" in
+        [0-9]*x[0-9]*) CAM_W=${wh%x*}; CAM_H=${wh#*x}; return 0 ;;
+    esac
+    return 1
 }
-# probe_hw_decode URL FILTERGRAPH: decode 40 frames of URL on VAAPI through
-# FILTERGRAPH (input [0:v], output [out] as VAAPI frames). Logs why on failure.
-probe_hw_decode() {
-    local probe_log="$RUNTIME_DIR/hwdecode_probe.log" rc=0
-    timeout 25 ffmpeg -hide_banner -v error -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
-        $HWDEC_INPUT_ARGS $RTSP_INPUT_BASE -i "$1" -an -frames:v 40 \
-        -filter_complex "$2" -map "[out]" -f null - >"$probe_log" 2>&1 || rc=1
+
+# Builds CAMERA_FILTER_GPU for a CAM_W x CAM_H camera: [0:v] (VAAPI) -> [base]
+# (VAAPI nv12, 2560x1440). Sizes are computed here rather than with
+# force_original_aspect_ratio so the letterbox offsets are known exactly.
+build_camera_filter_gpu() {
+    local cw=2560 ch=1440 w h x y
+    if [ "$SCALING_MODE" = "fill" ]; then
+        # cover: the larger of the two scale factors
+        if [ $(( CAM_W * ch )) -ge $(( CAM_H * cw )) ]; then
+            h=$ch; w=$(( (CAM_W * ch / CAM_H) / 2 * 2 ))
+        else
+            w=$cw; h=$(( (CAM_H * cw / CAM_W) / 2 * 2 ))
+        fi
+        if [ "$w" = "$cw" ] && [ "$h" = "$ch" ]; then
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${cw}:h=${ch}:format=nv12[base]"
+        else
+            # No VAAPI crop in FFmpeg 6.1: the crop is a plain copy on the CPU
+            # (no blending), then the frame goes back up for the overlays.
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${w}:h=${h}:format=nv12,hwdownload,format=nv12,crop=${cw}:${ch},hwupload[base]"
+        fi
+    else
+        # fit: the smaller scale factor, centred, black bars from xstack_vaapi
+        if [ $(( CAM_W * ch )) -ge $(( CAM_H * cw )) ]; then
+            w=$cw; h=$(( (CAM_H * cw / CAM_W) / 2 * 2 ))
+        else
+            h=$ch; w=$(( (CAM_W * ch / CAM_H) / 2 * 2 ))
+        fi
+        if [ "$w" = "$cw" ] && [ "$h" = "$ch" ]; then
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${cw}:h=${ch}:format=nv12[base]"
+        else
+            x=$(( (cw - w) / 4 * 2 )); y=$(( (ch - h) / 4 * 2 ))
+            # The 2x2 black tile in the far corner sets the canvas to 2560x1440;
+            # fill=black paints the bars. It is one frame, uploaded once
+            # (stack inputs hold their last frame after EOF).
+            CAMERA_FILTER_GPU="[0:v]scale_vaapi=w=${w}:h=${h}:format=nv12[camsc];color=c=black:s=2x2:r=1:d=1,format=nv12,hwupload[corner];[camsc][corner]xstack_vaapi=inputs=2:layout=${x}_${y}|$((cw-2))_$((ch-2)):fill=black[base]"
+        fi
+    fi
+}
+
+# probe_graph URL EXTRA_INPUTS FILTERGRAPH: decode URL on VAAPI through
+# FILTERGRAPH ([out] must be VAAPI frames) into h264_vaapi for 40 frames.
+# Exercises the exact chain the broadcast will use. Logs why on failure.
+probe_graph() {
+    local probe_log="$RUNTIME_DIR/gpu_probe.log" rc=0
+    timeout 30 ffmpeg -hide_banner -v error -nostdin -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
+        $HWDEC_INPUT_ARGS $RTSP_INPUT_BASE -i "$1" $2 -an -frames:v 40 \
+        -filter_complex "$3" -map "[out]" -c:v h264_vaapi -f null - >"$probe_log" 2>&1 || rc=1
     [ "$rc" = "1" ] && tail -n 3 "$probe_log" 2>/dev/null | scrub_key | while IFS= read -r _l; do log "[GPU]   $_l"; done
     rm -f "$probe_log"
     return $rc
 }
-# The encoder would not start on the GPU decode path while the camera is up.
-# Re-probe so an unrelated failure (rejected stream key, bad overlay) never
-# costs the GPU decode; only a failing decode drops to the CPU path, for the
-# rest of this container's life.
-hw_decode_broken() {
-    [ "$HW_DECODE_ACTIVE" = "true" ] || return 1
+# Backwards-compatible single-input form (MediaMTX restreamer leg)
+probe_hw_decode() { probe_graph "$1" "" "$2"; }
+
+probe_mode() {
+    case "$1" in
+        gpu)
+            [ "$CAM_W" -gt 0 ] 2>/dev/null || return 1
+            build_camera_filter_gpu
+            build_filter_chain gpu
+            probe_graph "$CAMERA_INPUT_URL" "$OVERLAY_INPUTS" "${FILTER_CHAIN};[${LAST_V}]null[out]" ;;
+        hwdec)
+            probe_graph "$CAMERA_INPUT_URL" "" "${CAMERA_FILTER_HW};[base]format=nv12,hwupload[out]" ;;
+        *) return 0 ;;
+    esac
+}
+
+mode_allowed() {
+    case "$1" in
+        gpu)   [ "$GPU_OVERLAYS" != "false" ] && [ "$COMPOSITE_CEILING" = "gpu" ] ;;
+        hwdec) [ "$COMPOSITE_CEILING" != "cpu" ] ;;
+        *)     return 0 ;;
+    esac
+}
+
+# Picks COMPOSITE_MODE once per container (COMPOSITE_DECIDED=1 after a real
+# probe against the camera). If the GPU cannot do a stage - codec it cannot
+# decode, overlay_vaapi/xstack_vaapi missing - the probe fails here and the
+# broadcast starts on the next mode down instead of failing on air.
+decide_composite() {
+    [ "$COMPOSITE_DECIDED" = "1" ] && return 0
+    if [ "$HARDWARE_ACCEL" != "true" ] || [ "$HW_DECODE" = "false" ]; then
+        COMPOSITE_MODE="cpu"; COMPOSITE_DECIDED=1; return 0
+    fi
+    # Camera not up yet: start on GPU decode optimistically (needs no camera
+    # size); the startup failure path drops further if it does not work out.
+    if ! camera_relay_ready; then
+        if mode_allowed hwdec; then COMPOSITE_MODE="hwdec"; else COMPOSITE_MODE="cpu"; fi
+        return 0
+    fi
+    probe_camera_size || log "[GPU] Could not read the camera resolution - GPU overlays skipped this time"
+    local m
+    for m in gpu hwdec; do
+        mode_allowed "$m" || continue
+        if probe_mode "$m"; then
+            COMPOSITE_MODE="$m"; COMPOSITE_DECIDED=1
+            log "[GPU] $(describe_composite) (camera ${CAM_W}x${CAM_H})"
+            return 0
+        fi
+        log "[GPU] '$m' pipeline failed its probe - trying the next one down"
+    done
+    COMPOSITE_MODE="cpu"; COMPOSITE_DECIDED=1
+    log "[GPU] VAAPI could not decode the camera - decoding on the CPU instead (encode stays on VAAPI)"
+}
+
+describe_composite() {
+    case "$COMPOSITE_MODE" in
+        gpu)   echo "Camera decode + scale + overlays on VAAPI (GPU)" ;;
+        hwdec) echo "Camera decode + scale on VAAPI (GPU), overlays on the CPU" ;;
+        *)     echo "Camera decode on the CPU" ;;
+    esac
+}
+
+# The encoder would not start while the camera is up. Re-probe the current
+# mode so an unrelated failure (rejected stream key, bad overlay) never costs
+# the GPU path; only a failing probe steps down one mode, for the rest of
+# this container's life. Returns 0 when it stepped down.
+composite_step_down() {
+    [ "$COMPOSITE_MODE" = "cpu" ] && return 1
     camera_ready || return 1
-    probe_hw_decode "$CAMERA_INPUT_URL" "${CAMERA_FILTER_HW};[base]format=nv12,hwupload[out]" && return 1
+    probe_camera_size || true
+    probe_mode "$COMPOSITE_MODE" && return 1
+    local from="$COMPOSITE_MODE"
+    if [ "$from" = "gpu" ]; then COMPOSITE_CEILING="hwdec"; else COMPOSITE_CEILING="cpu"; fi
+    COMPOSITE_DECIDED=0
+    decide_composite
+    log "[GPU] Encoder would not start on the '$from' pipeline - now: $(describe_composite)"
+    record_event "gpu_step_down" "warn" "VAAPI '$from' pipeline failed - now: $(describe_composite)"
     return 0
 }
-disable_hw_decode() {
-    HW_DECODE_ACTIVE="false"; HW_DECODE_DECIDED=1
-    log "[GPU] Encoder would not start with VAAPI decode - switching camera decode to the CPU"
-    record_event "gpu_decode_off" "warn" "VAAPI camera decode failed - using CPU decode"
+
+# Sets FILTER_CHAIN/OVERLAY_INPUTS for the current mode and CAM_INPUT_ARGS
+# (the camera input incl. hwaccel flags). Called before every camera launch.
+prepare_camera_graph() {
+    CAM_INPUT_ARGS="$RTSP_INPUT_OPTS"
+    case "$COMPOSITE_MODE" in
+        gpu)
+            build_camera_filter_gpu
+            build_filter_chain gpu
+            CAM_INPUT_ARGS="$HWDEC_INPUT_ARGS $RTSP_INPUT_OPTS" ;;
+        hwdec)
+            build_filter_chain hw
+            CAM_INPUT_ARGS="$HWDEC_INPUT_ARGS $RTSP_INPUT_OPTS" ;;
+        *)  build_filter_chain ;;
+    esac
 }
 
 # ==============================================================================
@@ -925,7 +1039,16 @@ add_overlay() {
 
     # force_original_aspect_ratio=decrease: resizing a box never distorts a logo
     local scale_cmd="scale=${w}:${h}:force_original_aspect_ratio=decrease"
-    FILTER_CHAIN="${FILTER_CHAIN};[${INPUT_COUNT}:v]${scale_cmd},format=rgba[ovr${INPUT_COUNT}];[${LAST_V}][ovr${INPUT_COUNT}]overlay=${x}:${y}:eof_action=pass:shortest=0[v${INPUT_COUNT}]"
+    if [ "$GRAPH_KIND" = "gpu" ]; then
+        # Blend on the GPU. The playlists only emit a frame when the image
+        # changes (1-10s per entry), so the scale + upload below runs a few
+        # times a second at most; overlay_vaapi repeats the last overlay frame
+        # for every camera frame. VAAPI blends premultiplied alpha, PNGs are
+        # straight alpha, hence premultiply before the upload.
+        FILTER_CHAIN="${FILTER_CHAIN};[${INPUT_COUNT}:v]${scale_cmd},format=rgba,premultiply=inplace=1,format=bgra,hwupload[ovr${INPUT_COUNT}];[${LAST_V}][ovr${INPUT_COUNT}]overlay_vaapi=x=${x}:y=${y}:eof_action=pass:shortest=0[v${INPUT_COUNT}]"
+    else
+        FILTER_CHAIN="${FILTER_CHAIN};[${INPUT_COUNT}:v]${scale_cmd},format=rgba[ovr${INPUT_COUNT}];[${LAST_V}][ovr${INPUT_COUNT}]overlay=${x}:${y}:eof_action=pass:shortest=0[v${INPUT_COUNT}]"
+    fi
     LAST_V="v$INPUT_COUNT"; INPUT_COUNT=$((INPUT_COUNT+1))
 }
 
@@ -936,11 +1059,17 @@ add_overlay() {
 # boot would silently re-apply the old ones (encoder restarted, overlay
 # unchanged on air). The same applies to watchdog/freeze restarts and to the
 # BRB screen, which shares these overlays.
-# Pass "hw" when input 0 is the camera decoded on VAAPI (see CAMERA_FILTER_HW).
+# Argument: "gpu" (VAAPI camera + overlay_vaapi, call build_camera_filter_gpu
+# first), "hw" (VAAPI camera, CPU overlays) or nothing (all CPU, also the BRB).
 build_filter_chain() {
     load_overlay_layout
     OVERLAY_INPUTS=""
-    if [ "$1" = "hw" ]; then FILTER_CHAIN="$CAMERA_FILTER_HW"; else FILTER_CHAIN="$CAMERA_FILTER"; fi
+    GRAPH_KIND="${1:-cpu}"
+    case "$GRAPH_KIND" in
+        gpu) FILTER_CHAIN="$CAMERA_FILTER_GPU" ;;
+        hw)  FILTER_CHAIN="$CAMERA_FILTER_HW" ;;
+        *)   FILTER_CHAIN="$CAMERA_FILTER" ;;
+    esac
     LAST_V="base"
     INPUT_COUNT=1
     # Scene layer FIRST: a full-frame 2560x1440 image whose file is swapped
@@ -980,17 +1109,17 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
     run_camera_ffmpeg() {
         local audio_mode="$1"
         refresh_stream_facts >&2
-        local cam_input="$RTSP_INPUT_OPTS"
-        if [ "$HW_DECODE_ACTIVE" = "true" ]; then
-            build_filter_chain hw
-            cam_input="$HWDEC_INPUT_ARGS $RTSP_INPUT_OPTS"
-        else
-            build_filter_chain
-        fi
+        prepare_camera_graph
+        local cam_input="$CAM_INPUT_ARGS"
         log "Overlay layout: $(layout_summary)" >&2
         log "On air: $(cat "$PROGRAM_FILE" 2>/dev/null || echo live)" >&2
-        log "Camera decode: $([ "$HW_DECODE_ACTIVE" = "true" ] && echo "VAAPI (GPU)" || echo "CPU")" >&2
-        if [ "$HARDWARE_ACCEL" = "true" ]; then
+        log "Camera decode: $(describe_composite)" >&2
+        if [ "$COMPOSITE_MODE" = "gpu" ]; then
+            # Already a VAAPI surface: no download/upload anywhere
+            local final_filters="${FILTER_CHAIN};[${LAST_V}]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12[vfinal]"
+            local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
+            local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
+        elif [ "$HARDWARE_ACCEL" = "true" ]; then
             local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}[vfinal]"
             local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
             local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
@@ -1100,7 +1229,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 refresh_stream_facts
                 # Give MediaMTX a moment to (re)connect the camera first
                 wait_camera_relay 15
-                decide_hw_decode
+                decide_composite
                 RETRY_COUNT=0
                 while [ $RETRY_COUNT -lt 3 ]; do
                     AUDIO_MODE=$(cat "/config/audio_mode" 2>/dev/null || echo "muted")
@@ -1121,10 +1250,9 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     RETRY_COUNT=$((RETRY_COUNT+1))
                     [ $RETRY_COUNT -lt 3 ] && settle_before_reconnect
                 done
-                if ! kill -0 $FFMPEG_PID 2>/dev/null && hw_decode_broken; then
-                    # Camera is fine but the GPU decode path would not start:
-                    # take the CPU decode path before blaming camera or ingest.
-                    disable_hw_decode
+                if ! kill -0 $FFMPEG_PID 2>/dev/null && composite_step_down; then
+                    # Camera is fine but the GPU pipeline would not start: try
+                    # the next pipeline down before blaming camera or ingest.
                     continue
                 fi
                 if ! kill -0 $FFMPEG_PID 2>/dev/null; then
@@ -1473,17 +1601,14 @@ else
         # The graph is rebuilt from disk on every launch - see build_filter_chain.
         refresh_stream_facts
         wait_camera_relay 15
-        decide_hw_decode
-        CAM_INPUT="$RTSP_INPUT_OPTS"
-        if [ "$HW_DECODE_ACTIVE" = "true" ]; then
-            build_filter_chain hw
-            CAM_INPUT="$HWDEC_INPUT_ARGS $RTSP_INPUT_OPTS"
-        else
-            build_filter_chain
-        fi
+        decide_composite
+        prepare_camera_graph
+        CAM_INPUT="$CAM_INPUT_ARGS"
         log "Overlay layout: $(layout_summary)"
-        log "Camera decode: $([ "$HW_DECODE_ACTIVE" = "true" ] && echo "VAAPI (GPU)" || echo "CPU")"
-        if [ "$HARDWARE_ACCEL" = "true" ]; then
+        log "Camera decode: $(describe_composite)"
+        if [ "$COMPOSITE_MODE" = "gpu" ]; then
+            FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]null[vfinal]"
+        elif [ "$HARDWARE_ACCEL" = "true" ]; then
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]format=nv12[soft_final];[soft_final]hwupload[vfinal]"
         else
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]format=yuv420p[vfinal]"
@@ -1494,10 +1619,10 @@ else
         echo $COMPOSITOR_PID > "$COMPOSITOR_PID_FILE"
         wait $COMPOSITOR_PID
         rm -f "$COMPOSITOR_PID_FILE"
-        # Died within seconds on the GPU decode path while the camera is up:
-        # drop to CPU decode rather than crash-looping.
-        if [ $(( $(date +%s) - COMPOSITOR_START )) -lt 10 ] && hw_decode_broken; then
-            disable_hw_decode
+        # Died within seconds on a GPU pipeline while the camera is up: step
+        # down a pipeline (if the re-probe agrees) rather than crash-looping.
+        if [ $(( $(date +%s) - COMPOSITOR_START )) -lt 10 ]; then
+            composite_step_down || true
         fi
         log "FFmpeg exited, restarting in 5 seconds..."
         sleep 5
