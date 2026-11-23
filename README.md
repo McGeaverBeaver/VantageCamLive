@@ -1476,6 +1476,7 @@ compiled in. Anything not listed here is internal and not configurable.
 |:---------|:--------|:------------|
 | `HARDWARE_ACCEL` | `true` | Use VAAPI encoding (falls back to software automatically if VAAPI fails) |
 | `VAAPI_DEVICE` | `/dev/dri/renderD128` | GPU device |
+| `HW_DECODE` | `auto` | Decode and scale the camera on the GPU as well (VAAPI), not only encode. `auto` probes the camera at startup and falls back to CPU decode if the GPU can't decode it; `false` always decodes on the CPU |
 | `SOFTWARE_PRESET` | `faster` | x264 preset — only used when `HARDWARE_ACCEL=false` |
 | `SOFTWARE_CRF` | `23` | x264 quality, lower is better — only used when `HARDWARE_ACCEL=false` |
 | `SCALING_MODE` | `fill` | `fill` zooms/crops to 16:9, `fit` letterboxes |

@@ -80,6 +80,10 @@ load_stream_facts
 
 HARDWARE_ACCEL="${HARDWARE_ACCEL:-true}"
 VAAPI_DEVICE="${VAAPI_DEVICE:-/dev/dri/renderD128}"
+# Camera decode + scale on the GPU too (not just the encode): "auto" probes the
+# camera once and falls back to CPU decode if the GPU cannot decode it,
+# "false" always decodes on the CPU. Only applies when HARDWARE_ACCEL is on.
+HW_DECODE="${HW_DECODE:-auto}"
 ENABLE_LOCAL_STREAM="${ENABLE_LOCAL_STREAM:-false}"
 YOUTUBE_URL="${YOUTUBE_URL:-rtmp://a.rtmp.youtube.com/live2}"
 YOUTUBE_BITRATE="${YOUTUBE_BITRATE:-4500k}"
@@ -833,9 +837,68 @@ fi
 
 if [ "$SCALING_MODE" = "fill" ]; then
     CAMERA_FILTER="[0:v]scale=2560:1440:force_original_aspect_ratio=increase:flags=bicubic,crop=2560:1440,format=yuv420p[base]"
+    CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,hwdownload,format=nv12,crop=2560:1440,format=yuv420p[base]"
 else
     CAMERA_FILTER="[0:v]scale=2560:1440:force_original_aspect_ratio=decrease:flags=bicubic,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
+    CAMERA_FILTER_HW="[0:v]scale_vaapi=w=2560:h=1440:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12,pad=2560:1440:(ow-iw)/2:(oh-ih)/2,format=yuv420p[base]"
 fi
+# CAMERA_FILTER_HW keeps the expensive part on the GPU: the camera is decoded
+# by VAAPI (-hwaccel_output_format vaapi) and scaled by scale_vaapi, and only
+# the already-downscaled 2560x1440 frame comes back to system memory, where
+# the overlays (PNG with alpha) are blended before hwupload -> h264_vaapi.
+# The BRB image is never a VAAPI surface, so the fallback keeps CAMERA_FILTER.
+HWDEC_INPUT_ARGS="-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi"
+
+# Decides once per container whether the camera can be decoded on the GPU:
+# HW_DECODE_ACTIVE=true|false, HW_DECODE_DECIDED=1 once a real probe ran.
+# The probe runs the exact decode+scale chain against the camera relay; if
+# the GPU cannot decode the codec, FFmpeg hands software frames to scale_vaapi
+# and the probe fails instead of the broadcast.
+HW_DECODE_ACTIVE="false"
+HW_DECODE_DECIDED=0
+decide_hw_decode() {
+    [ "$HW_DECODE_DECIDED" = "1" ] && return 0
+    if [ "$HARDWARE_ACCEL" != "true" ] || [ "$HW_DECODE" = "false" ]; then
+        HW_DECODE_ACTIVE="false"; HW_DECODE_DECIDED=1; return 0
+    fi
+    # Camera not up yet: try GPU decode optimistically; the startup failure
+    # path below drops to CPU decode if it does not work out.
+    if ! camera_relay_ready; then HW_DECODE_ACTIVE="true"; return 0; fi
+    if probe_hw_decode "$CAMERA_INPUT_URL" "${CAMERA_FILTER_HW};[base]format=nv12,hwupload[out]"; then
+        HW_DECODE_ACTIVE="true"
+        log "[GPU] Camera decode + scale on VAAPI ($VAAPI_DEVICE)"
+    else
+        HW_DECODE_ACTIVE="false"
+        log "[GPU] VAAPI could not decode the camera - decoding on the CPU instead (encode stays on VAAPI)"
+    fi
+    HW_DECODE_DECIDED=1
+}
+# probe_hw_decode URL FILTERGRAPH: decode 40 frames of URL on VAAPI through
+# FILTERGRAPH (input [0:v], output [out] as VAAPI frames). Logs why on failure.
+probe_hw_decode() {
+    local probe_log="$RUNTIME_DIR/hwdecode_probe.log" rc=0
+    timeout 25 ffmpeg -hide_banner -v error -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
+        $HWDEC_INPUT_ARGS $RTSP_INPUT_BASE -i "$1" -an -frames:v 40 \
+        -filter_complex "$2" -map "[out]" -f null - >"$probe_log" 2>&1 || rc=1
+    [ "$rc" = "1" ] && tail -n 3 "$probe_log" 2>/dev/null | scrub_key | while IFS= read -r _l; do log "[GPU]   $_l"; done
+    rm -f "$probe_log"
+    return $rc
+}
+# The encoder would not start on the GPU decode path while the camera is up.
+# Re-probe so an unrelated failure (rejected stream key, bad overlay) never
+# costs the GPU decode; only a failing decode drops to the CPU path, for the
+# rest of this container's life.
+hw_decode_broken() {
+    [ "$HW_DECODE_ACTIVE" = "true" ] || return 1
+    camera_ready || return 1
+    probe_hw_decode "$CAMERA_INPUT_URL" "${CAMERA_FILTER_HW};[base]format=nv12,hwupload[out]" && return 1
+    return 0
+}
+disable_hw_decode() {
+    HW_DECODE_ACTIVE="false"; HW_DECODE_DECIDED=1
+    log "[GPU] Encoder would not start with VAAPI decode - switching camera decode to the CPU"
+    record_event "gpu_decode_off" "warn" "VAAPI camera decode failed - using CPU decode"
+}
 
 # ==============================================================================
 #  INPUTS CONFIGURATION (FIX: Split RTSP and Overlays)
@@ -873,10 +936,11 @@ add_overlay() {
 # boot would silently re-apply the old ones (encoder restarted, overlay
 # unchanged on air). The same applies to watchdog/freeze restarts and to the
 # BRB screen, which shares these overlays.
+# Pass "hw" when input 0 is the camera decoded on VAAPI (see CAMERA_FILTER_HW).
 build_filter_chain() {
     load_overlay_layout
     OVERLAY_INPUTS=""
-    FILTER_CHAIN="$CAMERA_FILTER"
+    if [ "$1" = "hw" ]; then FILTER_CHAIN="$CAMERA_FILTER_HW"; else FILTER_CHAIN="$CAMERA_FILTER"; fi
     LAST_V="base"
     INPUT_COUNT=1
     # Scene layer FIRST: a full-frame 2560x1440 image whose file is swapped
@@ -916,11 +980,18 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
     run_camera_ffmpeg() {
         local audio_mode="$1"
         refresh_stream_facts >&2
-        build_filter_chain
+        local cam_input="$RTSP_INPUT_OPTS"
+        if [ "$HW_DECODE_ACTIVE" = "true" ]; then
+            build_filter_chain hw
+            cam_input="$HWDEC_INPUT_ARGS $RTSP_INPUT_OPTS"
+        else
+            build_filter_chain
+        fi
         log "Overlay layout: $(layout_summary)" >&2
         log "On air: $(cat "$PROGRAM_FILE" 2>/dev/null || echo live)" >&2
+        log "Camera decode: $([ "$HW_DECODE_ACTIVE" = "true" ] && echo "VAAPI (GPU)" || echo "CPU")" >&2
         if [ "$HARDWARE_ACCEL" = "true" ]; then
-            local final_filters="${FILTER_CHAIN};[${LAST_V}]scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12[soft_final];[soft_final]hwupload[vfinal]"
+            local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}[vfinal]"
             local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
             local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
         else
@@ -933,12 +1004,12 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         # NOTE: stdout stays redirected to stderr so $(...) PID capture stays clean;
         # stderr is tee'd into $FFMPEG_LOG for the Admin WebUI log viewer.
         if [ "$audio_mode" = "unmuted" ]; then
-            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         elif [ "$audio_mode" = "music" ]; then
             # Music mode: stream from playlist, loop infinitely with -stream_loop -1
-            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         else
-            ffmpeg -hide_banner -loglevel warning $hw_init $RTSP_INPUT_OPTS $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         fi
         echo $!
     }
@@ -957,7 +1028,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         local BRB_INPUT_OPTS="-loop 1 -re -i $FALLBACK_IMAGE"
 
         if [ "$HARDWARE_ACCEL" = "true" ]; then
-            local final_filters="${FILTER_CHAIN};[${LAST_V}]scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12[soft_final];[soft_final]hwupload[vfinal]"
+            local final_filters="${FILTER_CHAIN};[${LAST_V}]format=nv12,hwupload,scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}[vfinal]"
             local hw_init="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
             local video_codec="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
         else
@@ -1029,6 +1100,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 refresh_stream_facts
                 # Give MediaMTX a moment to (re)connect the camera first
                 wait_camera_relay 15
+                decide_hw_decode
                 RETRY_COUNT=0
                 while [ $RETRY_COUNT -lt 3 ]; do
                     AUDIO_MODE=$(cat "/config/audio_mode" 2>/dev/null || echo "muted")
@@ -1049,6 +1121,12 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     RETRY_COUNT=$((RETRY_COUNT+1))
                     [ $RETRY_COUNT -lt 3 ] && settle_before_reconnect
                 done
+                if ! kill -0 $FFMPEG_PID 2>/dev/null && hw_decode_broken; then
+                    # Camera is fine but the GPU decode path would not start:
+                    # take the CPU decode path before blaming camera or ingest.
+                    disable_hw_decode
+                    continue
+                fi
                 if ! kill -0 $FFMPEG_PID 2>/dev/null; then
                     # Diagnose WHICH leg failed before deciding what to do. The
                     # BRB screen publishes to the SAME output, so falling back
@@ -1311,6 +1389,12 @@ else
             if [ "$HARDWARE_ACCEL" = "true" ]; then
                 YT_FILTERS="scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12,hwupload"
                 YT_HW_INIT="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
+                # The composed stream is our own H.264, which every VAAPI GPU
+                # decodes: keep it on the GPU end to end (CPU fallback below).
+                if [ "$HW_DECODE" != "false" ]; then
+                    YT_FILTERS="scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12"
+                    YT_HW_INIT="$YT_HW_INIT $HWDEC_INPUT_ARGS"
+                fi
                 YT_CODEC="-c:v h264_vaapi -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
             else
                 YT_FILTERS="scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT}"
@@ -1346,6 +1430,7 @@ else
                         $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
                 fi
                 YT_PID=$!
+                YT_START=$(date +%s)
                 echo $YT_PID > "/config/youtube_restreamer.pid"
                 log "[Restreamer] YouTube leg started (PID: $YT_PID, audio: $AUDIO_MODE)"
                 YT_LOOPS=0
@@ -1368,6 +1453,14 @@ else
                     sleep 2
                 done
                 wait $YT_PID 2>/dev/null
+                if [ "$HARDWARE_ACCEL" = "true" ] && [ "$YT_FILTERS" != "scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12,hwupload" ] \
+                    && [ $(( $(date +%s) - YT_START )) -lt 10 ] && ! is_paused \
+                    && timeout 10 ffprobe -v error -rtsp_transport tcp -i "$LOCAL_URL" >/dev/null 2>&1 \
+                    && ! probe_hw_decode "$LOCAL_URL" "[0:v]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12[out]"; then
+                    log "[Restreamer] Leg died at once with VAAPI decode - decoding on the CPU from now on"
+                    YT_FILTERS="scale=${YOUTUBE_WIDTH}:${YOUTUBE_HEIGHT},format=nv12,hwupload"
+                    YT_HW_INIT="-init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va"
+                fi
                 sleep 3
             done
         ) &
@@ -1380,18 +1473,32 @@ else
         # The graph is rebuilt from disk on every launch - see build_filter_chain.
         refresh_stream_facts
         wait_camera_relay 15
-        build_filter_chain
+        decide_hw_decode
+        CAM_INPUT="$RTSP_INPUT_OPTS"
+        if [ "$HW_DECODE_ACTIVE" = "true" ]; then
+            build_filter_chain hw
+            CAM_INPUT="$HWDEC_INPUT_ARGS $RTSP_INPUT_OPTS"
+        else
+            build_filter_chain
+        fi
         log "Overlay layout: $(layout_summary)"
+        log "Camera decode: $([ "$HW_DECODE_ACTIVE" = "true" ] && echo "VAAPI (GPU)" || echo "CPU")"
         if [ "$HARDWARE_ACCEL" = "true" ]; then
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]format=nv12[soft_final];[soft_final]hwupload[vfinal]"
         else
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]format=yuv420p[vfinal]"
         fi
-        ffmpeg -hide_banner -loglevel warning $HW_INIT $RTSP_INPUT_OPTS $OVERLAY_INPUTS -filter_complex "$FINAL_FILTERS" -map "[vfinal]" -map 0:a? $VIDEO_CODEC -c:a copy -f rtsp -rtsp_transport tcp "$LOCAL_OUTPUT_URL" 2> >(scrub_key >&2) &
+        ffmpeg -hide_banner -loglevel warning $HW_INIT $CAM_INPUT $OVERLAY_INPUTS -filter_complex "$FINAL_FILTERS" -map "[vfinal]" -map 0:a? $VIDEO_CODEC -c:a copy -f rtsp -rtsp_transport tcp "$LOCAL_OUTPUT_URL" 2> >(scrub_key >&2) &
         COMPOSITOR_PID=$!
+        COMPOSITOR_START=$(date +%s)
         echo $COMPOSITOR_PID > "$COMPOSITOR_PID_FILE"
         wait $COMPOSITOR_PID
         rm -f "$COMPOSITOR_PID_FILE"
+        # Died within seconds on the GPU decode path while the camera is up:
+        # drop to CPU decode rather than crash-looping.
+        if [ $(( $(date +%s) - COMPOSITOR_START )) -lt 10 ] && hw_decode_broken; then
+            disable_hw_decode
+        fi
         log "FFmpeg exited, restarting in 5 seconds..."
         sleep 5
     done
