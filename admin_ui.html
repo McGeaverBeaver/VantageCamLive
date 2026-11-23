@@ -950,6 +950,8 @@ function fmtBytes(b) {
 }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function kv(rows) { return rows.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join(""); }
+// Same, for rows whose key is already-escaped HTML (links, bold): kv() would escape it twice
+function kvHtml(rows) { return rows.map(([k,v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(""); }
 
 // ---------- navigation ----------
 const VIEWS = ["dashboard","broadcast","layout","sponsors","schedule","homeassistant","weather","audio","diagnostics","logs","settings"];
@@ -1401,7 +1403,7 @@ $("btnYtDiag").addEventListener("click", async () => {
     let html = `<div class="banner ${r.verdict === "live" ? "info" : "warn"}" style="margin-bottom:12px"><span class="bico">&#9432;</span><div>
       <b>Verdict: ${esc(r.verdict || "?")}</b><p>${esc(r.reason || "")}<br>${esc(verdictText[r.verdict] || "")}</p></div></div>`;
     if (r.note) html += `<p class="bad" style="margin-bottom:10px">${esc(r.note)}</p>`;
-    html += `<h3 style="margin:8px 0 6px;font-size:13px">Streams on the channel</h3><table class="kv">` + kv(
+    html += `<h3 style="margin:8px 0 6px;font-size:13px">Streams on the channel</h3><table class="kv">` + kvHtml(
       r.streams.map(st => [
         (st.is_ours ? "<b>&#9654; " : "") + esc(st.title || "(untitled)") + (st.is_ours ? "</b> (VantageCam key)" : "") + (st.is_default ? " <span class=\"muted\">default</span>" : ""),
         `key ${esc(st.key_masked)} · ${esc(st.ingestion_type || "")} · <b>${esc(st.stream_status || "?")}</b> / ${esc(st.health || "no health")}` +
@@ -1409,7 +1411,7 @@ $("btnYtDiag").addEventListener("click", async () => {
         ` <span class="muted">${esc(st.id)}</span>`])) + `</table>`;
     const bcast = (label, list) => {
       if (!list || !list.length) return `<h3 style="margin:12px 0 6px;font-size:13px">${label}</h3><p class="muted">none</p>`;
-      return `<h3 style="margin:12px 0 6px;font-size:13px">${label}</h3><table class="kv">` + kv(list.map(b => [
+      return `<h3 style="margin:12px 0 6px;font-size:13px">${label}</h3><table class="kv">` + kvHtml(list.map(b => [
         `<a href="${esc(b.watch_url)}" target="_blank" rel="noopener">${esc(b.title || "(untitled)")}</a>`,
         `<b>${esc(b.lifecycle)}</b> · ${esc(b.privacy)} · bound to ${b.bound_stream_id ? `<span class="${r.our_stream && b.bound_stream_id === r.our_stream.id ? "ok" : "bad"}">${esc(b.bound_stream_id)}</span>` : "<span class=\"bad\">no stream</span>"}` +
         ` · auto-start ${b.auto_start ? "on" : "<span class=\"bad\">off</span>"} · auto-stop ${b.auto_stop ? "on" : "off"}` +
