@@ -1,10 +1,22 @@
 name: Build and Push Docker Image
 
-# Builds are done on the self-hosted build box with ./build.sh (see README,
-# "Building the image"). This workflow is kept for manual use only, so a
-# push no longer burns Actions minutes or fails on billing.
+# Runs on every push to main and on version tags (vX.Y.Z), and can still be
+# started by hand. Docs-only pushes are skipped so they don't burn Actions
+# minutes. ./build.sh on the self-hosted build box remains an alternative.
 on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE*'
+      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
+
+# A newer push to the same ref cancels a build still running for an older one
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   REGISTRY: ghcr.io

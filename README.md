@@ -929,8 +929,9 @@ Create a folder on your host for persistent data. The container auto-creates sub
 
 ## 🏗️ Building the Image
 
-Images are built and published from a self-hosted build box with `build.sh`; the GitHub
-Actions workflow is kept for manual runs only. The script does exactly what the workflow did:
+Images are built and published by the GitHub Actions workflow on every push to `main` and on
+`vX.Y.Z` tags (docs-only pushes are skipped; it can also be run by hand). `build.sh` on a
+self-hosted build box does exactly the same job without Actions:
 
 | Builds | Tags | When |
 |:-------|:-----|:-----|
@@ -1925,7 +1926,7 @@ The playlist plays all MP3 files in alphabetical order, then loops back to the b
 **New Features:**
 - **Music Streaming Mode** — Stream background music from `/config/music/` folder instead of camera audio. Playlist loops through all MP3 files continuously.
 - **Music API Endpoint** — New `POST /audio/music` endpoint to enable music mode via HTTP API.
-- **Container builds** — `build.sh` on a self-hosted box (previously GitHub Actions). Images published to `ghcr.io/mcgeaverbeaver/vantagecamlive:latest`.
+- **Container builds** — GitHub Actions on every push to `main` (or `build.sh` on a self-hosted box). Images published to `ghcr.io/mcgeaverbeaver/vantagecamlive:latest`.
 - **ARM64 Support** — Separate ARM64 builds available (`:latest-arm64`) for Raspberry Pi and ARM servers.
 
 **Improvements:**
