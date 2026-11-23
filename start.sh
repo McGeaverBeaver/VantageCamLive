@@ -1113,7 +1113,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         local cam_input="$CAM_INPUT_ARGS"
         log "Overlay layout: $(layout_summary)" >&2
         log "On air: $(cat "$PROGRAM_FILE" 2>/dev/null || echo live)" >&2
-        log "Camera decode: $(describe_composite)" >&2
+        log "Pipeline: $(describe_composite)" >&2
         if [ "$COMPOSITE_MODE" = "gpu" ]; then
             # Already a VAAPI surface: no download/upload anywhere
             local final_filters="${FILTER_CHAIN};[${LAST_V}]scale_vaapi=w=${YOUTUBE_WIDTH}:h=${YOUTUBE_HEIGHT}:format=nv12[vfinal]"
@@ -1605,7 +1605,7 @@ else
         prepare_camera_graph
         CAM_INPUT="$CAM_INPUT_ARGS"
         log "Overlay layout: $(layout_summary)"
-        log "Camera decode: $(describe_composite)"
+        log "Pipeline: $(describe_composite)"
         if [ "$COMPOSITE_MODE" = "gpu" ]; then
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]null[vfinal]"
         elif [ "$HARDWARE_ACCEL" = "true" ]; then
