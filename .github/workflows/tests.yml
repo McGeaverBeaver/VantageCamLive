@@ -1,7 +1,8 @@
 name: Tests
 
 # Quick checks for pull requests and pushes to main: shell/Python syntax and
-# the unit tests. Publishes nothing. Docs-only changes are skipped.
+# the unit tests (stdlib only, no installs). Publishes nothing. Docs-only
+# changes are skipped.
 on:
   pull_request:
     paths-ignore:
