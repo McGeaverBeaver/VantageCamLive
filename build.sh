@@ -6,9 +6,9 @@
 #  GitHub Actions, so the image can be published without Actions minutes:
 #
 #    * amd64 image with the Intel VAAPI drivers   (ARCH=amd64 INCLUDE_INTEL=true)
-#        tags: <sha>  +  latest (only from main/master)  +  X.Y.Z / X.Y (git tag vX.Y.Z)
+#        tags: <sha>  +  latest (only from main/master at origin's head)  +  X.Y.Z / X.Y (git tag vX.Y.Z)
 #    * arm64 image without Intel                   (ARCH=arm64 INCLUDE_INTEL=false)
-#        tags: <sha>-arm64  +  latest-arm64        (only from main/master or a v* tag)
+#        tags: <sha>-arm64  +  latest-arm64 (main/master only); built on main/master or a v* tag
 #    * OCI labels (source / revision / version / created) like metadata-action
 #    * build cache kept in the registry instead of the Actions cache
 #
@@ -138,11 +138,27 @@ if [ -z "$BUILD_ARM64" ]; then
 fi
 [ "$PUSH" = "0" ] && BUILD_ARM64="${WANT_ARM64:-0}"
 
+# Only the newest commit moves latest / latest-arm64 (see CONTRIBUTING.md):
+# an out-of-date checkout still publishes its <sha> (and version) tags, but
+# never rolls latest back to older code than main.
+PUBLISH_LATEST="$IS_DEFAULT"
+if [ "$IS_DEFAULT" = "1" ] && [ "$PUSH" = "1" ]; then
+    REMOTE_HEAD="$(git ls-remote origin "refs/heads/$BRANCH" 2>/dev/null | cut -f1 || true)"
+    if [ -z "$REMOTE_HEAD" ]; then
+        warn "could not read origin/$BRANCH - not moving latest (use --pull, or check the network)"
+        PUBLISH_LATEST=0
+    elif [ "$REMOTE_HEAD" != "$SHA" ]; then
+        warn "HEAD $SHORT_SHA is not origin/$BRANCH (${REMOTE_HEAD:0:7}) - not moving latest; run with --pull"
+        PUBLISH_LATEST=0
+    fi
+fi
+
 REF="$REGISTRY/$IMAGE"
 AMD64_TAGS=("$REF:$SHORT_SHA")
-[ "$IS_DEFAULT" = "1" ] && AMD64_TAGS+=("$REF:latest")
+[ "$PUBLISH_LATEST" = "1" ] && AMD64_TAGS+=("$REF:latest")
 [ -n "$SEMVER" ] && AMD64_TAGS+=("$REF:$SEMVER" "$REF:$SEMVER_MM")
-ARM64_TAGS=("$REF:$SHORT_SHA-arm64" "$REF:latest-arm64")
+ARM64_TAGS=("$REF:$SHORT_SHA-arm64")
+[ "$PUBLISH_LATEST" = "1" ] && ARM64_TAGS+=("$REF:latest-arm64")
 
 CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 LABELS=(

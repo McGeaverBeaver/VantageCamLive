@@ -930,13 +930,15 @@ Create a folder on your host for persistent data. The container auto-creates sub
 ## 🏗️ Building the Image
 
 Images are built and published by the GitHub Actions workflow on every push to `main` and on
-`vX.Y.Z` tags (docs-only pushes are skipped; it can also be run by hand). `build.sh` on a
-self-hosted build box does exactly the same job without Actions:
+`vX.Y.Z` tags (docs-only pushes are skipped; it can also be run by hand). A newer push to
+`main` cancels a build still running for an older commit, and only the newest commit moves
+`latest`; version tag builds always run to the end (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+`build.sh` on a self-hosted build box does exactly the same job without Actions:
 
 | Builds | Tags | When |
 |:-------|:-----|:-----|
 | linux/amd64 with the Intel VAAPI drivers | `<sha>`, `latest`, `X.Y.Z` + `X.Y` | `latest` only from `main`; semver only when HEAD carries a `vX.Y.Z` git tag (or `--tag`) |
-| linux/arm64 without Intel | `<sha>-arm64`, `latest-arm64` | from `main` or a version tag (`--arm64` forces it, `--amd64-only` skips it) |
+| linux/arm64 without Intel | `<sha>-arm64`, `latest-arm64` | from `main` or a version tag, `latest-arm64` only from `main` (`--arm64` forces it, `--amd64-only` skips it) |
 
 It also syntax-checks `start.sh` and every Python module first, refuses to publish from a tree
 with uncommitted changes, and keeps the build cache in the registry (`:buildcache-amd64` /
