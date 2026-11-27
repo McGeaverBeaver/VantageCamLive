@@ -29,6 +29,7 @@ jobs:
   # main moved on) from pushing :latest for an older commit. Tags always build.
   head-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
