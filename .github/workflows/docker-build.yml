@@ -13,16 +13,47 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
 
-# A newer push to the same ref cancels a build still running for an older one
+# CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
+# cancels the older one still running, except on tags - every version tag
+# must finish and publish.
 concurrency:
-  group: docker-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   REGISTRY: ghcr.io
 
 jobs:
+  # Only the newest commit of a branch publishes. Concurrency already cancels
+  # superseded runs; this also stops a re-run (or a run that was queued while
+  # main moved on) from pushing :latest for an older commit. Tags always build.
+  head-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      current: ${{ steps.head.outputs.current }}
+    steps:
+      - name: Is this commit still the branch head?
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/* ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/${GITHUB_REF#refs/heads/}" --jq .sha)"
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping: $GITHUB_SHA is no longer the head of ${GITHUB_REF#refs/heads/} ($head is). Only the newest commit publishes."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: head-check
+    if: needs.head-check.outputs.current == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -74,6 +105,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # latest-arm64 comes from main only, like :latest. A tag build used to
+      # move it too, which could point it at an older commit than main.
       - name: Build and push Docker image (arm64, no Intel)
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
         uses: docker/build-push-action@v5
@@ -82,7 +115,7 @@ jobs:
           platforms: linux/arm64
           push: true
           tags: |
-            ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:latest-arm64
+            ${{ startsWith(github.ref, 'refs/heads/') && format('{0}/{1}:latest-arm64', env.REGISTRY, steps.image.outputs.name) || '' }}
             ${{ env.REGISTRY }}/${{ steps.image.outputs.name }}:${{ github.sha }}-arm64
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |

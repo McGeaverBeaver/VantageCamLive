@@ -1,0 +1,43 @@
+name: Tests
+
+# Quick checks for every pull request and every push to main: shell/Python syntax and
+# the unit tests (stdlib only, no installs). Publishes nothing. Docs-only
+# changes are skipped.
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE*'
+      - '.github/ISSUE_TEMPLATE/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE*'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+
+# CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
+# (branch, or refs/pull/N/merge for a PR) cancels the older one; tags never.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax-check shell scripts
+        run: for f in *.sh tests/*.sh; do bash -n "$f" || exit 1; done
+
+      - name: Compile Python modules
+        run: python3 -m py_compile *.py tests/*.py
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
