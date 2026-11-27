@@ -1,6 +1,6 @@
 name: Tests
 
-# Quick checks for pull requests and pushes to main: shell/Python syntax and
+# Quick checks for every pull request and every push to main: shell/Python syntax and
 # the unit tests (stdlib only, no installs). Publishes nothing. Docs-only
 # changes are skipped.
 on:
