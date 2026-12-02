@@ -199,6 +199,7 @@ class YouTubeClient:
             "auto_stop": cd.get("enableAutoStop"),
             "dvr": cd.get("enableDvr"),
             "latency": cd.get("latencyPreference"),
+            "live_chat_id": sn.get("liveChatId"),
         }
 
     def list_broadcasts(self, status, max_results=5):
@@ -330,6 +331,25 @@ class YouTubeClient:
         result = self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'part': 'status'})}",
                                data=body, method="PUT")
         return result.get("status", {}).get("privacyStatus")
+
+    # ---- live chat (Lake Facts chat game) ----------------------------------
+
+    def list_chat_messages(self, chat_id, page_token=None, max_results=2000):
+        """liveChatMessages.list (5 quota units). With a page token: everything
+        since that token was issued. Returns the raw response (items,
+        nextPageToken)."""
+        params = {"liveChatId": chat_id, "part": "snippet,authorDetails",
+                  "maxResults": max_results}
+        if page_token:
+            params["pageToken"] = page_token
+        return self._request(f"{API_BASE}/liveChat/messages?{urlencode(params)}") or {}
+
+    def send_chat_message(self, chat_id, text):
+        """liveChatMessages.insert (50 quota units) as the channel owner."""
+        body = json.dumps({"snippet": {
+            "liveChatId": chat_id, "type": "textMessageEvent",
+            "textMessageDetails": {"messageText": text[:200]}}}).encode()
+        return self._request(f"{API_BASE}/liveChat/messages?part=snippet", data=body, method="POST")
 
     def get_viewers(self, video_id):
         """Concurrent viewers, or None when YouTube is not reporting them

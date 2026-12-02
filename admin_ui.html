@@ -944,6 +944,33 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
     </div>
 
     <div class="panel">
+      <div class="panel-head"><h2>&#128172; Chat game &amp; leaderboard</h2><span class="spacer"></span>
+        <span class="pill" id="lfChatPill">&hellip;</span>
+        <button id="btnLfBoardReset" class="danger">Reset leaderboard</button></div>
+      <div class="panel-body">
+        <div class="sched-master">
+          <label class="sw"><input type="checkbox" id="lfChatEnabled"><i></i></label>
+          <div><div style="font-weight:700">Let viewers answer quizzes in the YouTube chat</div>
+            <div class="muted">Viewers type A, B, C or D. Their first answer counts. Uses the YouTube API connection you already have for broadcast controls.</div></div>
+        </div>
+        <div class="lf-form">
+          <label class="lf-check"><input type="checkbox" id="lfChatReplies"> Post the result in chat after each quiz (winners and streak shout-outs)</label>
+          <label class="lf-check"><input type="checkbox" id="lfChatJabs"> Include the odd friendly jab at a losing streak</label>
+          <label>Stream delay <span class="muted">(seconds viewers are behind; answers keep counting this long after the reveal)</span><input type="number" id="lfChatDelay" min="0" max="120"></label>
+          <label>YouTube quota budget <span class="muted">(units per day for the game, of YouTube's 10,000)</span><input type="number" id="lfChatQuota" min="0" max="10000" step="100"></label>
+          <label>Leaderboard title <span class="muted">(blank = "<span id="lfBoardDefault"></span>")</span><input type="text" id="lfBoardTitle" maxlength="50"></label>
+          <label>Show the leaderboard every <span class="muted">(cards, 0 = never)</span><input type="number" id="lfBoardEvery" min="0" max="100"></label>
+          <label>Names on the leaderboard card<input type="number" id="lfBoardSize" min="3" max="10"></label>
+        </div>
+        <p class="muted" id="lfChatNote" style="margin:10px 0"></p>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
+          <img id="lfBoardImg" class="lf-now" alt="" style="max-width:min(420px,100%)">
+          <table class="kv lf-days" id="lfPlayers" style="flex:1;min-width:280px"></table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
       <div class="panel-head"><h2>&#9201; Timing &amp; look</h2></div>
       <div class="panel-body">
         <div class="lf-form">
@@ -1603,6 +1630,9 @@ const LF_FIELDS = {   // input id -> [settings key, kind]
   lfRefresh: ["refresh_days", "num"], lfBatch: ["batch_size", "num"], lfShow: ["show_seconds", "num"],
   lfReveal: ["quiz_reveal_seconds", "num"], lfAnswer: ["answer_seconds", "num"], lfHide: ["hide_seconds", "num"],
   lfOpacity: ["opacity", "num"], lfSources: ["show_sources", "bool"], lfDaily: ["daily_limit_usd", "num"],
+  lfChatEnabled: ["chat_enabled", "bool"], lfChatReplies: ["chat_replies", "bool"], lfChatJabs: ["chat_jabs", "bool"],
+  lfChatDelay: ["chat_delay_seconds", "num"], lfChatQuota: ["chat_quota_daily", "num"],
+  lfBoardTitle: ["leaderboard_title", "str"], lfBoardEvery: ["leaderboard_every", "num"], lfBoardSize: ["leaderboard_size", "num"],
   lfTotal: ["total_limit_usd", "num"], lfSearchPrice: ["search_price", "num"], lfFreeSearch: ["free_searches", "bool"],
 };
 const usd = (v, d) => !v ? "no limit" : "$" + Number(v).toFixed(d == null ? 2 : d);
@@ -1673,6 +1703,29 @@ function renderFacts(fillForm) {
       <div class="muted">${esc(it.source || "")}${it.source ? " · " : ""}${esc(it.verified || "")} · shown ${it.shows || 0}×</div></div>
       <button class="danger" data-del="${esc(it.id)}" title="Delete - it will never come back">&#10005;</button></div>`;
   }).join("") || `<div class="muted">Empty - it fills once the lake name and API key are set.</div>`;
+
+  const c = lf.chat || {};
+  let cp = "OFF", cc = "pill";
+  if (s.chat_enabled && c.connected) { cp = "CHAT CONNECTED"; cc = "pill live"; }
+  else if (s.chat_enabled) { cp = "WAITING"; cc = "pill warn"; }
+  $("lfChatPill").textContent = cp; $("lfChatPill").className = cc;
+  $("lfBoardDefault").textContent = (s.title || s.lake_name || "Lake") + " Trivia Legends";
+  const cn = [];
+  if (s.chat_enabled && !c.connected && c.reason) cn.push(`<span style="color:var(--orange)">Not playing right now: ${esc(c.reason)}.</span>`);
+  if (st.chat_note && c.connected) cn.push(`<span style="color:var(--orange)">Last quiz skipped the chat: ${esc(st.chat_note)}.</span>`);
+  cn.push(`YouTube quota used by the game today: <b>${fmtN(c.quota_used)}</b> of ${fmtN(c.quota_budget)} units (reading chat costs 5 per quiz, posting a result 50; nothing is spent while nobody is watching or nobody answers).`);
+  const lr = c.last_round;
+  if (lr) cn.push(`Last round (${new Date(lr.at * 1000).toLocaleTimeString()}): ${lr.answers} answers, ${lr.correct} correct` +
+    (lr.posted ? ` &mdash; posted: <i>${esc(lr.message)}</i>` : "") + (lr.error ? ` <span style="color:var(--orange)">${esc(lr.error)}</span>` : ""));
+  cn.push(`${fmtN(c.player_count)} players over ${fmtN(c.rounds)} rounds since ${esc(c.since || "")}. Points: 10 per correct answer, +5 for the fastest, plus a streak bonus.`);
+  $("lfChatNote").innerHTML = cn.join("<br>");
+  if ($("view-facts").classList.contains("active")) $("lfBoardImg").src = "/api/facts/leaderboard.png?t=" + Date.now();
+  $("lfPlayers").innerHTML = `<tr><td><b>Player</b></td><td><b>Points · right / wrong · streak (best)</b></td></tr>` +
+    ((c.players || []).map((p, i) => `<tr><td>${p.hidden ? "<s>" : ""}${i + 1}. ${esc(p.name)}${p.hidden ? "</s>" : ""}</td>` +
+      `<td>${fmtN(p.points)} · ${p.correct} / ${p.wrong} · ${p.streak} (${p.best_streak}) ` +
+      `<button data-hide="${esc(p.id)}" data-to="${p.hidden ? 0 : 1}" style="padding:1px 7px;font-size:11.5px" ` +
+      `title="${p.hidden ? "Show on the leaderboard and in chat again" : "Hide from the leaderboard and chat shout-outs"}">${p.hidden ? "unhide" : "hide"}</button></td></tr>`).join("") ||
+     `<tr><td colspan="2" class="muted">No players yet</td></tr>`);
 
   const t = u.today, tot = u.total;
   $("lfCostTiles").innerHTML =
@@ -1751,6 +1804,13 @@ $("btnLfClear").addEventListener("click", () => {
 });
 $("btnLfResetTotal").addEventListener("click", () => {
   if (confirm("Reset the lifetime spend counter to $0? The lifetime limit starts counting again.")) lfPost("/api/facts/reset-total");
+});
+$("btnLfBoardReset").addEventListener("click", () => {
+  if (confirm("Reset the leaderboard? Everyone's points and streaks go back to zero.")) lfPost("/api/facts/leaderboard-reset");
+});
+$("lfPlayers").addEventListener("click", (ev) => {
+  const id = ev.target.dataset && ev.target.dataset.hide;
+  if (id) lfPost(`/api/facts/player-hide?id=${encodeURIComponent(id)}&hidden=${ev.target.dataset.to}`);
 });
 $("lfItems").addEventListener("click", (ev) => {
   const id = ev.target.dataset && ev.target.dataset.del;

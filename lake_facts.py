@@ -149,6 +149,16 @@ DEFAULTS = {
     "total_limit_usd": 0.0,
     "show_sources": True,
     "opacity": 78,
+    # chat game (chat_game.py)
+    "chat_enabled": False,
+    "chat_replies": True,
+    "chat_jabs": True,
+    "chat_delay_seconds": 15,
+    "chat_quota_daily": 3000,
+    "leaderboard_title": "",
+    "leaderboard_every": 8,
+    "leaderboard_seconds": 20,
+    "leaderboard_size": 5,
 }
 
 
@@ -282,6 +292,15 @@ def sanitize_settings(raw):
     s["total_limit_usd"] = round(_num(raw.get("total_limit_usd"), d["total_limit_usd"], 0.0, 100000.0), 4)
     s["show_sources"] = bool(raw.get("show_sources", d["show_sources"]))
     s["opacity"] = _num(raw.get("opacity"), d["opacity"], 0, 100, int)
+    s["chat_enabled"] = bool(raw.get("chat_enabled", d["chat_enabled"]))
+    s["chat_replies"] = bool(raw.get("chat_replies", d["chat_replies"]))
+    s["chat_jabs"] = bool(raw.get("chat_jabs", d["chat_jabs"]))
+    s["chat_delay_seconds"] = _num(raw.get("chat_delay_seconds"), d["chat_delay_seconds"], 0, 120, int)
+    s["chat_quota_daily"] = _num(raw.get("chat_quota_daily"), d["chat_quota_daily"], 0, 10000, int)
+    s["leaderboard_title"] = _clean_text(raw.get("leaderboard_title", ""), 50)
+    s["leaderboard_every"] = _num(raw.get("leaderboard_every"), d["leaderboard_every"], 0, 100, int)
+    s["leaderboard_seconds"] = _num(raw.get("leaderboard_seconds"), d["leaderboard_seconds"], 5, 120, int)
+    s["leaderboard_size"] = _num(raw.get("leaderboard_size"), d["leaderboard_size"], 3, 10, int)
     return s
 
 
@@ -1213,7 +1232,8 @@ def render_card(item, width, height, settings, stage="show"):
 
     footer = ""
     if is_quiz and stage != "answer":
-        footer = "Answer coming up…"
+        footer = ("Answer in chat: A, B, C or D" if len(item["choices"]) == 4 else
+                  "Answer in chat with the letter") if settings.get("_chat_live") else "Answer coming up…"
     elif settings.get("show_sources", True) and item.get("source"):
         footer = f"Source: {item['source']}"
 
@@ -1327,6 +1347,7 @@ class Daemon:
         self.last_id = None
         self.refill_thread = None
         self.last_attempt = 0.0
+        self.cards_since_board = 0
         self.settings_stamp = None
         self.blank_size = None
 
@@ -1402,22 +1423,80 @@ class Daemon:
             self.wait(15)
             return
         w, h = box_size()
+        if self.maybe_leaderboard(settings, w, h):
+            return
         self.last_id = item["id"]
         set_status(state="showing", current={"id": item["id"], "kind": item["kind"],
                                              "text": item.get("question") or item.get("text")})
-        self.show(render_card(item, w, h, settings, "show"))
         interrupted = False
         if item["kind"] == "quiz":
+            chat_id = self.chat_ready(settings)
+            shown_at = time.time()
+            self.show(render_card(item, w, h, dict(settings, _chat_live=bool(chat_id)), "show"))
             interrupted = self.wait(settings["quiz_reveal_seconds"])
             if not interrupted:
                 self.show(render_card(item, w, h, settings, "answer"))
-                interrupted = self.wait(settings["answer_seconds"])
+                remaining = settings["answer_seconds"]
+                if chat_id:
+                    # Viewers see the stream late, so answers keep counting for
+                    # the stream delay after the reveal here.
+                    delay = settings["chat_delay_seconds"]
+                    interrupted = self.wait(delay) if delay else False
+                    remaining = max(5, remaining - delay)
+                    if not interrupted:
+                        self.play_chat_round(item, chat_id, shown_at, settings)
+                if not interrupted:
+                    interrupted = self.wait(remaining)
         else:
+            self.show(render_card(item, w, h, settings, "show"))
             interrupted = self.wait(settings["show_seconds"])
         mark_shown(item["id"])
         if settings["hide_seconds"] and not interrupted:
             self.blank()
             self.wait(settings["hide_seconds"])
+
+    def chat_ready(self, settings):
+        try:
+            import chat_game
+            chat_id, reason = chat_game.ready(settings)
+            set_status(chat_note=reason)
+            return chat_id
+        except Exception as e:
+            set_status(chat_note=f"chat game: {e}")
+            return None
+
+    def play_chat_round(self, item, chat_id, shown_at, settings):
+        try:
+            import chat_game
+            r = chat_game.play_round(item, chat_id, shown_at, time.time(), settings)
+            if r["answers"] or r["error"]:
+                log(f"Chat round: {r['answers']} answers, {r['correct']} correct"
+                    + (", posted" if r["posted"] else "") + (f" ({r['error']})" if r["error"] else ""))
+        except Exception as e:
+            log(f"chat round failed: {e}")
+
+    def maybe_leaderboard(self, settings, w, h):
+        """Show the leaderboard card every leaderboard_every cards."""
+        every = settings["leaderboard_every"]
+        if not settings["chat_enabled"] or not every:
+            return False
+        self.cards_since_board += 1
+        if self.cards_since_board <= every:
+            return False
+        self.cards_since_board = 0
+        try:
+            import chat_game
+            rows = chat_game.leaderboard(settings["leaderboard_size"])
+            if not rows:
+                return False
+            set_status(state="showing", current={"id": "", "kind": "leaderboard",
+                                                 "text": chat_game.board_title(settings)})
+            self.show(chat_game.render_leaderboard(rows, w, h, settings))
+            self.wait(settings["leaderboard_seconds"])
+            return True
+        except Exception as e:
+            log(f"leaderboard card failed: {e}")
+            return False
 
     def run(self):
         log("Overlay daemon started")
@@ -1437,6 +1516,15 @@ class Daemon:
 # ==============================================================================
 #  WebUI view
 # ==============================================================================
+
+def _chat_view(settings):
+    try:
+        import chat_game
+        return chat_game.view(settings)
+    except Exception as e:
+        return {"connected": False, "reason": str(e), "players": [], "player_count": 0,
+                "quota_used": 0, "quota_budget": settings["chat_quota_daily"]}
+
 
 def view():
     settings = load_settings()
@@ -1472,6 +1560,7 @@ def view():
             "items": items[:200],
         },
         "status": status if isinstance(status, dict) else {},
+        "chat": _chat_view(settings),
         "last_calls": (_read_json(LAST_CALL_FILE, {}) or {}).get("calls", []),
     }
 

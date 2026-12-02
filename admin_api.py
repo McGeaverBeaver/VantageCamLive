@@ -55,6 +55,7 @@ import redact
 import relays
 import secrets_store
 import lake_facts
+import chat_game
 
 # ==============================================================================
 #  CONFIGURATION
@@ -1693,6 +1694,15 @@ class AdminHandler(BaseHTTPRequestHandler):
             })
         elif path == "/api/facts":
             self.send_json(lake_facts.view())
+        elif path == "/api/facts/leaderboard.png":
+            settings = lake_facts.load_settings()
+            rows = chat_game.leaderboard(settings["leaderboard_size"]) or [
+                {"name": n, "points": p} for n, p in
+                (("Your top player", 120), ("Second place", 95), ("Third place", 60))]
+            box = overlay_layout.load()["facts"]
+            buf = io.BytesIO()
+            chat_game.render_leaderboard(rows, box["w"], box["h"], settings).save(buf, "PNG")
+            self.send_bytes(buf.getvalue(), "image/png")
         elif path == "/api/facts/sample":
             self._serve_facts_sample(query)
         elif path == "/api/sponsors":
@@ -2142,6 +2152,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             lake_facts.clear_bank()
             log("Lake Facts library cleared from the WebUI")
             self.send_json({"ok": True, "message": "Library cleared - it will be rebuilt."})
+        elif action == "leaderboard-reset":
+            chat_game.reset_leaderboard()
+            log("Lake Facts leaderboard reset from the WebUI")
+            self.send_json({"ok": True, "message": "Leaderboard reset."})
+        elif action == "player-hide":
+            hidden = (query.get("hidden") or ["1"])[0] not in ("0", "false")
+            ok = chat_game.set_hidden((query.get("id") or [""])[0], hidden)
+            self.send_json({"ok": ok, "message": ("Hidden from the leaderboard and chat." if hidden
+                                                  else "Back on the leaderboard.") if ok else "Not found."},
+                           200 if ok else 404)
         elif action == "reset-total":
             lake_facts.reset_total()
             self.send_json({"ok": True, "message": "Lifetime spend counter reset."})

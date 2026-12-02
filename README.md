@@ -70,6 +70,7 @@ Transform a standard security camera feed into a professional broadcast without 
 - **A saved library, not live AI** — builds ~120 items once, rotates them (least-shown first) and only asks the AI again about once a month
 - **Spend caps** — daily and lifetime dollar limits, with tokens, searches and cost shown in the WebUI
 - **Move and resize it** like any other overlay; the card is redrawn at the box's exact size
+- **Chat game** *(optional)* — viewers answer quizzes in the YouTube chat with A/B/C/D; the result, streak shout-outs and the odd friendly jab are posted back, and a leaderboard card joins the rotation. Frugal with YouTube quota (one chat read per quiz, one post only when someone answered, its own daily unit budget)
 
 ### Streaming
 - **Direct-to-YouTube Mode** — Single FFmpeg pipeline saves CPU/RAM when no local preview needed
@@ -647,6 +648,7 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/layout` | GET/POST | Overlay positions (`?apply=true` also restarts the encoder) |
 | `/api/facts` | GET | Lake Facts settings, library, usage and cost |
 | `/api/facts/settings` | POST | Save Lake Facts settings (`?apply=true` restarts the encoder when the card is switched on/off) |
+| `/api/facts/leaderboard-reset` / `/api/facts/player-hide?id=&hidden=1` | POST | Reset the chat-game leaderboard; hide or unhide one player |
 | `/api/facts/{generate,next,clear,reset-total}` / `/api/facts/delete?id=` | POST | Generate a batch now, skip to the next card, clear the library, reset the lifetime spend counter, delete one item |
 | `/api/layout/reset` | POST | Restore default corner positions |
 | `/api/ingest/check` | POST | DNS → TCP → TLS probe of the configured ingest |

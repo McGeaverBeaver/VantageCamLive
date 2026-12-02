@@ -69,6 +69,7 @@ COPY admin_api.py /admin_api.py
 COPY admin_ui.html /admin_ui.html
 COPY overlay_layout.py /overlay_layout.py
 COPY lake_facts.py /lake_facts.py
+COPY chat_game.py /chat_game.py
 COPY ingest_probe.py /ingest_probe.py
 COPY youtube_api.py /youtube_api.py
 COPY events.py /events.py

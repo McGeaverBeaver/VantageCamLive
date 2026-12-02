@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Chat quiz game for the Lake Facts & Trivia overlay.
+
+While a quiz card is on stream, viewers answer in the YouTube live chat with
+A, B, C or D. When the answer is revealed this module reads the chat once,
+scores everyone's FIRST answer, posts one message with the result (who got
+it, streak shout-outs, the odd friendly jab) and keeps a leaderboard that the
+overlay shows every few cards.
+
+YouTube quota is the scarce resource (10,000 units a day, shared with the
+broadcast controls and the watchdog), so the game is frugal by design:
+  - one liveChatMessages.list per quiz (5 units), continuing from the page
+    token of the previous quiz, and none at all while nobody is watching;
+  - at most one liveChatMessages.insert per quiz (50 units), and only when
+    somebody actually answered;
+  - a daily unit budget of its own (settings: chat_quota_daily). When it is
+    spent the quiz cards carry on without the chat game until the quota
+    resets at midnight Pacific.
+
+Chat text is untrusted. Only a single answer letter (or the exact choice
+text) is ever read from a message; names are cleaned before they are drawn.
+
+Files in /config:
+  lake_facts_players.json   the leaderboard
+  lake_facts_chat.json      quota used per day, page token, last round
+"""
+
+import os
+import re
+import time
+import random
+import datetime
+
+import lake_facts as L
+
+PLAYERS_FILE = os.path.join(L.CONFIG_DIR, "lake_facts_players.json")
+CHAT_FILE = os.path.join(L.CONFIG_DIR, "lake_facts_chat.json")
+CHAT_LOCK = os.path.join(L.CONFIG_DIR, "lake_facts_chat.lock")
+
+COST_LIST = 5       # liveChatMessages.list
+COST_INSERT = 50    # liveChatMessages.insert
+MAX_CHAT_LEN = 200  # YouTube's limit for one chat message
+MAX_PLAYERS = 5000
+SNAPSHOT_MAX_AGE = 600   # chat id / viewer count may be this stale (saves quota)
+
+POINTS_CORRECT = 10
+POINTS_FASTEST = 5
+STREAK_BONUS_STEP = 2
+STREAK_BONUS_MAX = 10
+
+WIN_MILESTONES = (3, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100)
+MISS_MILESTONES = (3, 6, 10)
+
+CORRECT_LINES = [
+    "Nailed it: {names}",
+    "Spot on: {names}",
+    "Correct: {names}",
+    "Sharp eyes: {names}",
+    "Top marks: {names}",
+    "Right on the money: {names}",
+    "Lake smarts on show: {names}",
+]
+NOBODY_LINES = [
+    "Nobody got that one. Tricky!",
+    "That one stumped the whole dock.",
+    "No winners this round. Next one's yours.",
+    "The lake keeps its secrets this time.",
+]
+STREAK_LINES = [
+    "{name} is on a {n}-answer streak!",
+    "{n} in a row for {name}!",
+    "{name} can't miss: {n} straight!",
+    "Somebody stop {name}: {n} in a row!",
+]
+JAB_LINES = [
+    "{name}, {n} misses in a row. The fish are starting to worry.",
+    "{name}: {n} wrong and still paddling. Respect.",
+    "{name}, that's {n} in a row the lake has won. Comeback time!",
+    "Hang in there {name}, {n} misses. Even loons miss a dive.",
+    "{name} is {n} for 0 lately. We admire the confidence.",
+]
+
+
+# ==============================================================================
+#  Time and quota
+# ==============================================================================
+
+def pacific_day(now=None):
+    """YouTube's quota day (resets at midnight Pacific)."""
+    now = now if now is not None else time.time()
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.fromtimestamp(now, ZoneInfo("America/Los_Angeles")).date().isoformat()
+    except Exception:
+        return datetime.datetime.utcfromtimestamp(now - 8 * 3600).date().isoformat()
+
+
+def load_state():
+    s = L._read_json(CHAT_FILE, {})
+    if not isinstance(s, dict):
+        s = {}
+    s.setdefault("quota", {})
+    return s
+
+
+def _update_state(fn):
+    with L._FileLock(CHAT_LOCK):
+        state = load_state()
+        result = fn(state)
+        L._write_json(CHAT_FILE, state)
+        return result
+
+
+def quota_used(state=None, now=None):
+    return (state or load_state())["quota"].get(pacific_day(now), 0)
+
+
+def quota_left(settings, state=None, now=None):
+    return max(0, settings["chat_quota_daily"] - quota_used(state, now))
+
+
+def spend(units, now=None):
+    def fn(state):
+        day = pacific_day(now)
+        state["quota"][day] = state["quota"].get(day, 0) + units
+        for old in sorted(state["quota"])[:-14]:
+            del state["quota"][old]
+    _update_state(fn)
+
+
+# ==============================================================================
+#  Reading answers
+# ==============================================================================
+
+_LETTER_RE = re.compile(r"^[\s(\[]*([A-Da-d])[\s)\].:!,]*$")
+
+
+def parse_answer(text, choices):
+    """Index of the choice a chat message picks, or None.
+
+    Accepted: a lone letter ("b", "B)", "(b)", "B!") or the exact text of a
+    choice. Anything longer is ordinary chat and ignored, so "a nice day"
+    is never read as answer A.
+    """
+    text = str(text or "").strip()
+    if not text or len(text) > 80:
+        return None
+    m = _LETTER_RE.match(text)
+    if m:
+        idx = "ABCD".index(m.group(1).upper())
+        return idx if idx < len(choices) else None
+    n = L.norm(text)
+    if n:
+        for i, c in enumerate(choices):
+            if n == L.norm(c):
+                return i
+    return None
+
+
+def parse_time(value):
+    """Epoch seconds from YouTube's RFC 3339 publishedAt, or None."""
+    try:
+        s = str(value).replace("Z", "+00:00")
+        # Python < 3.11 wants exactly 0, 3 or 6 fractional digits
+        s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s)
+        return datetime.datetime.fromisoformat(s).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def clean_name(name):
+    """A display name safe to draw and to echo: no control characters, no
+    glyphs the overlay font lacks (emoji, CJK), at most 24 characters."""
+    out = "".join(ch for ch in str(name or "") if 32 <= ord(ch) < 0x2000 and ch not in "\x7f")
+    out = re.sub(r"\s+", " ", out).strip().lstrip("@").strip()
+    return out[:24] or "Viewer"
+
+
+def collect_answers(messages, choices, start, end):
+    """[(channel_id, name, choice_index, published)] - each viewer's FIRST
+    answer inside the window, oldest first."""
+    rows = []
+    for m in messages:
+        sn = (m or {}).get("snippet") or {}
+        author = (m or {}).get("authorDetails") or {}
+        if sn.get("type") not in (None, "textMessageEvent"):
+            continue
+        cid = author.get("channelId") or sn.get("authorChannelId")
+        when = parse_time(sn.get("publishedAt"))
+        if not cid or when is None or not (start <= when <= end):
+            continue
+        text = sn.get("displayMessage") or (sn.get("textMessageDetails") or {}).get("messageText")
+        idx = parse_answer(text, choices)
+        if idx is None:
+            continue
+        rows.append((when, cid, clean_name(author.get("displayName")), idx))
+    rows.sort()
+    seen, out = set(), []
+    for when, cid, name, idx in rows:
+        if cid in seen:
+            continue
+        seen.add(cid)
+        out.append((cid, name, idx, when))
+    return out
+
+
+# ==============================================================================
+#  Players / leaderboard
+# ==============================================================================
+
+def load_players():
+    p = L._read_json(PLAYERS_FILE, {})
+    if not isinstance(p, dict):
+        p = {}
+    p.setdefault("players", {})
+    p.setdefault("rounds", 0)
+    p.setdefault("since", L.today())
+    return p
+
+
+def _update_players(fn):
+    with L._FileLock(CHAT_LOCK):
+        data = load_players()
+        result = fn(data)
+        L._write_json(PLAYERS_FILE, data)
+        return result
+
+
+def _new_player(name):
+    return {"name": name, "points": 0, "correct": 0, "wrong": 0, "streak": 0,
+            "best_streak": 0, "miss_streak": 0, "last_seen": 0, "hidden": False}
+
+
+def score_round(answers, correct_index, now=None):
+    """Apply one round to the leaderboard. Returns a summary:
+    {"winners": [names, fastest first], "wrong": n, "streaks": [(name, n)],
+     "jabs": [(name, n)], "answers": n}"""
+    now = int(now if now is not None else time.time())
+
+    def fn(data):
+        players = data["players"]
+        summary = {"winners": [], "wrong": 0, "streaks": [], "jabs": [], "answers": len(answers)}
+        first = True
+        for cid, name, idx, _when in answers:
+            p = players.setdefault(cid, _new_player(name))
+            p["name"] = name
+            p["last_seen"] = now
+            if idx == correct_index:
+                p["correct"] += 1
+                p["streak"] += 1
+                p["miss_streak"] = 0
+                p["best_streak"] = max(p["best_streak"], p["streak"])
+                bonus = min(STREAK_BONUS_MAX, (p["streak"] - 1) * STREAK_BONUS_STEP)
+                p["points"] += POINTS_CORRECT + bonus + (POINTS_FASTEST if first else 0)
+                first = False
+                if not p.get("hidden"):
+                    summary["winners"].append(name)
+                    if p["streak"] in WIN_MILESTONES:
+                        summary["streaks"].append((name, p["streak"]))
+            else:
+                p["wrong"] += 1
+                p["streak"] = 0
+                p["miss_streak"] += 1
+                summary["wrong"] += 1
+                if p["miss_streak"] in MISS_MILESTONES and not p.get("hidden"):
+                    summary["jabs"].append((name, p["miss_streak"]))
+        data["rounds"] += 1
+        if len(players) > MAX_PLAYERS:
+            keep = sorted(players.items(), key=lambda kv: (-kv[1]["points"], -kv[1]["last_seen"]))
+            data["players"] = dict(keep[:MAX_PLAYERS])
+        return summary
+    return _update_players(fn)
+
+
+def leaderboard(limit=10, data=None):
+    data = data or load_players()
+    rows = [dict(p, id=cid) for cid, p in data["players"].items()
+            if not p.get("hidden") and p.get("points", 0) > 0]
+    rows.sort(key=lambda p: (-p["points"], -p["correct"], p["name"].lower()))
+    return rows[:limit]
+
+
+def set_hidden(player_id, hidden=True):
+    def fn(data):
+        p = data["players"].get(player_id)
+        if not p:
+            return False
+        p["hidden"] = bool(hidden)
+        return True
+    return _update_players(fn)
+
+
+def reset_leaderboard():
+    def fn(data):
+        # hidden players stay hidden across a reset
+        data["players"] = {cid: dict(_new_player(p["name"]), hidden=True)
+                           for cid, p in data["players"].items() if p.get("hidden")}
+        data["rounds"] = 0
+        data["since"] = L.today()
+    _update_players(fn)
+
+
+# ==============================================================================
+#  The chat message
+# ==============================================================================
+
+def _names(names, room):
+    """'@A, @B, @C +2 more' that fits in `room` characters."""
+    shown = []
+    for i, n in enumerate(names):
+        rest = len(names) - i - 1
+        trial = ", ".join(shown + ["@" + n]) + (f" +{rest} more" if rest else "")
+        if len(trial) > room and shown:
+            return ", ".join(shown) + f" +{len(names) - len(shown)} more"
+        shown.append("@" + n)
+    return ", ".join(shown)
+
+
+def compose_message(item, summary, settings, rng=random):
+    """One chat line (<= 200 chars) for a finished round, or '' for none."""
+    if not summary["answers"]:
+        return ""
+    answer = f"{'ABCD'[item['answer']]}. {item['choices'][item['answer']]}"
+    head = f"✅ Answer: {answer}"
+    if summary["winners"]:
+        line = rng.choice(CORRECT_LINES)
+        room = MAX_CHAT_LEN - len(head) - len(line) - 2
+        body = line.format(names=_names(summary["winners"], max(20, room)))
+    else:
+        body = rng.choice(NOBODY_LINES)
+    msg = f"{head} — {body}"
+    extras = []
+    if summary["streaks"]:
+        name, n = max(summary["streaks"], key=lambda s: s[1])
+        extras.append("🔥 " + rng.choice(STREAK_LINES).format(name="@" + name, n=n))
+    if settings.get("chat_jabs", True) and summary["jabs"]:
+        name, n = rng.choice(summary["jabs"])
+        extras.append("😅 " + rng.choice(JAB_LINES).format(name="@" + name, n=n))
+    for extra in extras:
+        if len(msg) + 1 + len(extra) <= MAX_CHAT_LEN:
+            msg += " " + extra
+    return msg[:MAX_CHAT_LEN]
+
+
+# ==============================================================================
+#  One round, end to end
+# ==============================================================================
+
+def _youtube():
+    import youtube_api
+    return youtube_api
+
+
+def chat_target(settings, yt_module=None):
+    """(live_chat_id, viewers, reason). live_chat_id is None when the game
+    cannot run right now; reason says why."""
+    yt_module = yt_module or _youtube()
+    snap = yt_module.snapshot(max_age=SNAPSHOT_MAX_AGE)
+    if not snap.get("configured"):
+        return None, None, "YouTube API is not set up (client id, secret and refresh token)"
+    b = snap.get("broadcast")
+    if not snap.get("available") or not b:
+        return None, None, snap.get("note") or "no live broadcast"
+    if b.get("state") != "active":
+        return None, None, "the broadcast is not live"
+    if not b.get("live_chat_id"):
+        return None, None, "this broadcast has no live chat"
+    return b["live_chat_id"], b.get("viewers"), ""
+
+
+def ready(settings, now=None, yt_module=None):
+    """(chat_id, reason) - decided when a quiz card goes up."""
+    if not settings.get("chat_enabled"):
+        return None, "off"
+    if quota_left(settings, now=now) < COST_LIST:
+        return None, "today's YouTube quota budget for the chat game is used up"
+    chat_id, viewers, reason = chat_target(settings, yt_module)
+    if not chat_id:
+        return None, reason
+    if viewers == 0:
+        return None, "nobody is watching right now"
+    return chat_id, ""
+
+
+def fetch_messages(chat_id, yt, now=None):
+    """Everything since the previous round (one API call, two if the saved
+    page token has expired)."""
+    state = load_state()
+    token = state.get("page_token") if state.get("chat_id") == chat_id else None
+    try:
+        result = yt.list_chat_messages(chat_id, page_token=token)
+        spend(COST_LIST, now)
+    except Exception:
+        if not token:
+            raise
+        spend(COST_LIST, now)
+        result = yt.list_chat_messages(chat_id, page_token=None)
+        spend(COST_LIST, now)
+
+    def fn(s):
+        s["chat_id"] = chat_id
+        s["page_token"] = result.get("nextPageToken")
+    _update_state(fn)
+    return result.get("items") or []
+
+
+def play_round(item, chat_id, shown_at, closed_at, settings, yt=None, now=None, rng=random):
+    """Read the chat, score, post. Never raises; returns the round record."""
+    record = {"at": int(now if now is not None else time.time()), "question": item["question"],
+              "answers": 0, "correct": 0, "posted": False, "message": "", "error": ""}
+    try:
+        yt = yt or _youtube().client()
+        messages = fetch_messages(chat_id, yt, now)
+        answers = collect_answers(messages, item["choices"], shown_at, closed_at)
+        summary = score_round(answers, item["answer"], now)
+        record.update(answers=summary["answers"], correct=len(summary["winners"]))
+        if settings.get("chat_replies", True):
+            text = compose_message(item, summary, settings, rng)
+            if text and quota_left(settings, now=now) >= COST_INSERT:
+                yt.send_chat_message(chat_id, text)
+                spend(COST_INSERT, now)
+                record.update(posted=True, message=text)
+            elif text:
+                record["error"] = "result not posted: quota budget for today is used up"
+    except Exception as e:
+        record["error"] = str(getattr(e, "message", e))[:300]
+        # a dead chat id (broadcast ended) is looked up afresh next round
+        try:
+            _youtube().invalidate_snapshot()
+        except Exception:
+            pass
+    _update_state(lambda s: s.update(last_round=record))
+    return record
+
+
+# ==============================================================================
+#  Leaderboard card
+# ==============================================================================
+
+def board_title(settings):
+    lake = settings.get("title") or settings.get("lake_name") or "Lake"
+    return settings.get("leaderboard_title") or f"{lake} Trivia Legends"
+
+
+def render_leaderboard(rows, width, height, settings):
+    """RGBA leaderboard card at exactly width x height."""
+    from PIL import Image, ImageDraw
+    width, height = max(64, int(width)), max(48, int(height))
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    short = min(width, height)
+    pad = max(8, int(short * 0.07))
+    radius = max(6, int(short * 0.08))
+    alpha = int(255 * settings.get("opacity", 78) / 100)
+    gold = L.ACCENTS["quiz"]
+    draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=(8, 18, 32, alpha))
+    bar = max(4, int(short * 0.025))
+    draw.rounded_rectangle([0, 0, bar * 2, height - 1], radius=radius, fill=gold + (255,))
+    draw.rectangle([bar, 0, bar * 2, height - 1], fill=(8, 18, 32, alpha))
+    x0 = bar * 2 + pad
+    inner_w = width - x0 - pad
+    title = board_title(settings).upper()
+    footer = "Answer A, B, C or D in chat to play"
+    rows = rows[:max(1, settings.get("leaderboard_size", 5))]
+
+    def layout(size):
+        tfont = L._font(max(8, int(size * 0.7)), True)
+        rfont = L._font(size, True)
+        ffont = L._font(max(8, int(size * 0.55)), False)
+        th, rh, fh = int(size * 0.7 * 1.5), int(size * 1.3), int(size * 0.55 * 1.5)
+        total = th + rh * len(rows) + fh
+        fits = (total <= height - pad * 2 and draw.textlength(title, font=tfont) <= inner_w
+                and draw.textlength(footer, font=ffont) <= inner_w)
+        return fits, tfont, rfont, ffont, th, rh, fh
+
+    lo, hi, best = 6, max(7, int(short * 0.16) + 4), None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        got = layout(mid)
+        if got[0]:
+            best, lo = got, mid + 1
+        else:
+            hi = mid - 1
+    _, tfont, rfont, ffont, th, rh, fh = best or layout(6)
+    y = pad
+    draw.text((x0, y), title, font=tfont, fill=gold + (255,))
+    y += th
+    medal = [(255, 210, 70), (200, 208, 220), (215, 150, 95)]
+    for i, p in enumerate(rows):
+        pts = f"{p['points']:,} pts"
+        pw = draw.textlength(pts, font=rfont)
+        rank = f"{i + 1}."
+        rw = draw.textlength("0. ", font=rfont)
+        name = p["name"]
+        room = inner_w - rw - pw - rfont.size
+        while draw.textlength(name, font=rfont) > room and len(name) > 2:
+            name = name[:-2] + "…"
+        color = medal[i] if i < 3 else (220, 228, 238)
+        draw.text((x0, y), rank, font=rfont, fill=color + (255,))
+        draw.text((x0 + rw, y), name, font=rfont, fill=(255, 255, 255, 255))
+        draw.text((x0 + inner_w - pw, y), pts, font=rfont, fill=color + (255,))
+        y += rh
+    draw.text((x0, height - pad - fh + int(fh * 0.2)), footer, font=ffont, fill=(160, 172, 188, 255))
+    return img
+
+
+# ==============================================================================
+#  WebUI view
+# ==============================================================================
+
+def view(settings):
+    state = load_state()
+    data = load_players()
+    try:
+        chat_id, viewers, reason = (None, None, "off") if not settings.get("chat_enabled") \
+            else chat_target(settings)
+    except Exception as e:
+        chat_id, viewers, reason = None, None, str(e)
+    players = [dict(p, id=cid) for cid, p in data["players"].items()]
+    players.sort(key=lambda p: (-p["points"], p["name"].lower()))
+    return {
+        "connected": bool(chat_id), "reason": reason, "viewers": viewers,
+        "quota_used": quota_used(state), "quota_budget": settings["chat_quota_daily"],
+        "last_round": state.get("last_round"),
+        "title": board_title(settings),
+        "rounds": data["rounds"], "since": data["since"],
+        "player_count": len(players),
+        "players": players[:100],
+    }
