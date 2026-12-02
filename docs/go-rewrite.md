@@ -1,0 +1,54 @@
+# Go rewrite
+
+VantageCam Live is being rewritten in Go so one program runs both the Docker
+image and a native Windows install (service, app window, setup wizard,
+installer). Decided by Bob on 2026-12-02: full rewrite, not a gradual mix.
+
+Until the Go version has been proven on real hardware, **the Docker image keeps
+running the Python/bash version** and nothing in the image changes. The Go code
+lives beside it:
+
+```
+go.mod
+cmd/vantagecam/      the program (subcommands for now, the supervisor later)
+internal/<package>/   one package per area, each with tests
+```
+
+Run the tests with `go test ./...` (and `GOOS=windows go vet ./...` to check the
+Windows build). Python tests still run with `python3 -m unittest discover -s tests`.
+
+## Compatibility rule
+
+The Go version reads and writes the **same files** in the config folder as the
+Python version (`secrets.json`, `events.jsonl`, sponsors, scenes, Lake Facts
+library and so on), so an existing install moves over without re-entering
+anything. Config folder: `/config` in Docker, `%ProgramData%\VantageCamLive` on
+Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
+
+## Port map and status
+
+| Python / bash today | Go package | Status |
+|---|---|---|
+| `secrets_store.py` | `internal/secrets` | Done |
+| `redact.py` | `internal/redact` | Done |
+| `events.py` | `internal/events` | Done |
+| `relays.py` (MediaMTX config) | `internal/relays` | To do |
+| `rtmp_relay.py` (adds the stream key) | `internal/rtmprelay` | To do |
+| `start.sh` (supervisor, ffmpeg pipelines, fallback) | `internal/engine`, `internal/encoders` | To do |
+| `watchdog.py` | `internal/watchdog` | To do |
+| `youtube_api.py`, `ingest_probe.py` | `internal/youtube` | To do |
+| `weather.py` (overlay + alerts) | `internal/weather`, `internal/overlay` | To do |
+| `sponsors.py`, `scenes.py`, `overlay_layout.py`, `sun_times.py` | `internal/sponsors`, `internal/scenes`, `internal/layout`, `internal/sun` | To do |
+| `lake_facts.py`, `chat_game.py` | `internal/lakefacts`, `internal/chatgame` | To do |
+| `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin`, `internal/audio` | To do |
+| `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | To do |
+| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `cmd/...`, `installer/` | To do |
+| Docker image on the Go build | `Dockerfile` | Last step |
+
+## Windows notes
+
+- File mode bits do not protect files on Windows. The installer locks the data
+  folder to SYSTEM and Administrators; the service runs as LocalSystem, so
+  `secrets.json` inherits that access.
+- Encoders on Windows: NVIDIA NVENC, Intel Quick Sync (via Direct3D 11, needed
+  inside a service), AMD AMF, CPU x264. Plan: `https://claude.ai/artifact/DajgffdEN7QMfqWpPNQpwY`.

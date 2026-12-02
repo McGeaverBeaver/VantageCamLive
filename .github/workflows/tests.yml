@@ -1,7 +1,7 @@
 name: Tests
 
-# Quick checks for every pull request and every push to main: shell/Python syntax and
-# the unit tests (stdlib only, no installs). Publishes nothing. Docs-only
+# Quick checks for every pull request and every push to main: shell/Python syntax,
+# the Python unit tests (stdlib only, no installs) and the Go tests. Publishes nothing. Docs-only
 # changes are skipped.
 on:
   pull_request:
@@ -41,3 +41,29 @@ jobs:
 
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
+
+  # The Go rewrite (docs/go-rewrite.md): tests on Linux and Windows, since the
+  # same program has to run in the Docker image and as a Windows install.
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Tests
+        run: go test ./...

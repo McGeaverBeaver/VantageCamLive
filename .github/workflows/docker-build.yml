@@ -11,6 +11,12 @@ on:
       - '**.md'
       - 'LICENSE*'
       - '.github/ISSUE_TEMPLATE/**'
+      # The Go rewrite is not in the image yet (docs/go-rewrite.md)
+      - 'go.mod'
+      - 'go.sum'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'docs/**'
   workflow_dispatch:
 
 # CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
