@@ -41,3 +41,15 @@ func DockerSecretsDir() string {
 	}
 	return "/run/secrets"
 }
+
+// RuntimeDir holds per-boot private files (relay configs, tokens). It is
+// never the config folder on Docker, so nothing in it is backed up.
+func RuntimeDir() string {
+	if d := os.Getenv("VANTAGECAM_RUNTIME_DIR"); d != "" {
+		return d
+	}
+	if runtime.GOOS == "windows" {
+		return Config("runtime")
+	}
+	return "/tmp/vantagecam"
+}

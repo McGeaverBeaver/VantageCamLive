@@ -32,8 +32,8 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `secrets_store.py` | `internal/secrets` | Done |
 | `redact.py` | `internal/redact` | Done |
 | `events.py` | `internal/events` | Done |
-| `relays.py` (MediaMTX config) | `internal/relays` | To do |
-| `rtmp_relay.py` (adds the stream key) | `internal/rtmprelay` | To do |
+| `relays.py` (MediaMTX config) | `internal/relays` | Done |
+| `rtmp_relay.py` (adds the stream key) | `internal/rtmprelay` | Done (runs in-process) |
 | `start.sh` (supervisor, ffmpeg pipelines, fallback) | `internal/engine`, `internal/encoders` | To do |
 | `watchdog.py` | `internal/watchdog` | To do |
 | `youtube_api.py`, `ingest_probe.py` | `internal/youtube` | To do |
