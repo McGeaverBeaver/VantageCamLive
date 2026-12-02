@@ -2126,6 +2126,10 @@ class AdminHandler(BaseHTTPRequestHandler):
                 log(f"Lake Facts manual batch: {result.get('message')}")
             threading.Thread(target=run, daemon=True, name="facts-generate").start()
             self.send_json({"ok": True, "message": "Generating a batch - this takes a minute or two."})
+        elif action == "test":
+            result = lake_facts.test_key()
+            log(f"Lake Facts key test: {result['message']}")
+            self.send_json(result)
         elif action == "next":
             lake_facts.request_next()
             self.send_json({"ok": True, "message": "Skipping to the next card."})

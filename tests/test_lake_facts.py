@@ -244,6 +244,13 @@ class LakeFactsTest(unittest.TestCase):
                 self.assertEqual(img.size, (w, h))
                 self.assertEqual(img.mode, "RGBA")
 
+    def test_key_test_reports_missing_search(self):
+        r = self.L.test_key(self.settings, caller=self.caller(gemini_reply([], queries=(), chunks=())))
+        self.assertFalse(r["ok"])
+        self.assertIn("billing", r["message"])
+        r = self.L.test_key(self.settings, caller=self.caller(gemini_reply([{"headline": "x"}])))
+        self.assertTrue(r["ok"], r)
+
     def test_settings_are_clamped(self):
         s = self.L.sanitize_settings({"model": "evil/../model", "daily_limit_usd": -5,
                                       "categories": ["nope"], "show_seconds": 1})

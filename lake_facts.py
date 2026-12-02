@@ -61,6 +61,7 @@ SETTINGS_FILE = os.path.join(CONFIG_DIR, "lake_facts.json")
 BANK_FILE = os.path.join(CONFIG_DIR, "lake_facts_bank.json")
 USAGE_FILE = os.path.join(CONFIG_DIR, "lake_facts_usage.json")
 STATUS_FILE = os.path.join(CONFIG_DIR, "lake_facts_status.json")
+LAST_CALL_FILE = os.path.join(CONFIG_DIR, "lake_facts_last_call.json")
 OUTPUT_PNG = os.path.join(CONFIG_DIR, "facts_overlay.png")
 PLAYLIST = os.path.join(CONFIG_DIR, "facts_list.txt")
 NEXT_FLAG = os.path.join(CONFIG_DIR, "facts_next.flag")
@@ -68,7 +69,8 @@ GEN_LOCK = os.path.join(CONFIG_DIR, "lake_facts_gen.lock")
 DATA_LOCK = os.path.join(CONFIG_DIR, "lake_facts_data.lock")
 
 API_BASE = os.getenv("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
-MAX_OUTPUT_TOKENS = 8192
+# Thinking tokens count against this limit on Gemini 2.5/3, so leave room
+MAX_OUTPUT_TOKENS = 16384
 # Generous worst-case guesses used only for the pre-call budget check
 EST_TOOL_INPUT_TOKENS = 12000
 EST_SEARCH_QUERIES = 6
@@ -500,7 +502,38 @@ class GeminiError(Exception):
     pass
 
 
-def call_gemini(settings, prompt, key=None, timeout=120, opener=None):
+NO_SEARCH_HELP = ("Google did not run a web search, so nothing was kept. This almost always means "
+                  "Google Search grounding is not available for this API key: it needs billing "
+                  "turned on for the key's Google Cloud project (the free tier does not include "
+                  "search on Gemini 3 models). Use \"Test key\" after turning billing on.")
+
+
+def _diagnose(model, status, data, error=""):
+    """Write what Google returned for the last call (never the key) so the
+    WebUI can show why a batch failed."""
+    info = {"at": int(time.time()), "model": model, "http_status": status, "error": error}
+    if isinstance(data, dict):
+        cand = (data.get("candidates") or [{}])[0] or {}
+        gm = cand.get("groundingMetadata") or {}
+        parts = ((cand.get("content") or {}).get("parts")) or []
+        info.update({
+            "finish_reason": cand.get("finishReason", ""),
+            "usage": data.get("usageMetadata") or {},
+            "prompt_feedback": data.get("promptFeedback") or {},
+            "grounding_keys": sorted(gm.keys()),
+            "search_queries": gm.get("webSearchQueries") or [],
+            "sources": [((c or {}).get("web") or {}).get("title", "") for c in gm.get("groundingChunks") or []][:20],
+            "candidate_keys": sorted(cand.keys()),
+            "text_start": "".join(p.get("text", "") for p in parts
+                                  if isinstance(p, dict) and not p.get("thought"))[:1500],
+        })
+    try:
+        _write_json(LAST_CALL_FILE, info)
+    except OSError:
+        pass
+
+
+def call_gemini(settings, prompt, key=None, timeout=180, opener=None):
     """One grounded generateContent call. Returns (text, grounding, meta).
 
     meta: input/output/thinking token counts and search counts for billing.
@@ -520,6 +553,7 @@ def call_gemini(settings, prompt, key=None, timeout=120, opener=None):
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json",
                                           "x-goog-api-key": key})
+    model = model_id(settings)
     try:
         with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -529,10 +563,47 @@ def call_gemini(settings, prompt, key=None, timeout=120, opener=None):
             detail = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
         except Exception:
             pass
-        raise GeminiError(f"Gemini API HTTP {e.code}: {detail[:200] or e.reason}") from None
+        msg = f"Gemini API HTTP {e.code}: {detail[:300] or e.reason}"
+        _diagnose(model, e.code, None, msg)
+        raise GeminiError(msg) from None
     except (urllib.error.URLError, OSError, ValueError) as e:
+        _diagnose(model, None, None, f"unreachable: {e}")
         raise GeminiError(f"Gemini API unreachable: {e}") from None
+    _diagnose(model, 200, data)
     return parse_response(data)
+
+
+def test_key(settings=None, caller=None):
+    result = _test_key(settings, caller)
+    set_status(last_test=result["message"], last_test_ok=result["ok"], last_test_at=int(time.time()))
+    return result
+
+
+def _test_key(settings=None, caller=None):
+    """One small grounded question, to prove the key, model and Google Search
+    grounding all work. Costs a fraction of a cent (counted in the usage)."""
+    settings = settings or load_settings()
+    place = settings["lake_name"] or "Lake Ontario"
+    if settings["lake_region"]:
+        place += f" ({settings['lake_region']})"
+    prompt = (f"Use Google Search to find one recent news headline about {place}. "
+              'Reply with JSON only: [{"headline":"...","date":"...","source":"<website>"}]')
+    ok, why = can_spend(settings, worst_case_cost(settings, len(prompt)))
+    if not ok:
+        return {"ok": False, "message": f"Not tested: {why}."}
+    try:
+        text, grounding, meta = (caller or (lambda pr: call_gemini(settings, pr)))(prompt)
+    except GeminiError as e:
+        return {"ok": False, "message": str(e)}
+    cost = record_usage(settings, meta)
+    searched = bool(grounding["queries"] or grounding["chunks"])
+    if searched:
+        set_status(last_error="", search_failed_at=0)
+        sources = ", ".join(sorted({_domain(c["title"] or c["uri"]) for c in grounding["chunks"]})[:4])
+        return {"ok": True, "message": f"Key works and Google Search is on ({len(grounding['queries'])} "
+                                       f"searches{', sources: ' + sources if sources else ''}). Cost ${cost:.4f}."}
+    return {"ok": False, "message": "The key works, but " + NO_SEARCH_HELP[0].lower() + NO_SEARCH_HELP[1:]
+            + f" (cost ${cost:.4f})"}
 
 
 def parse_response(data):
@@ -874,8 +945,8 @@ def _generate_locked(settings, manual, caller, now):
     titles = [c["title"] or c["uri"] for c in grounding["chunks"]]
 
     if not grounding["chunks"] and not grounding["queries"]:
-        msg = "The model did not search the web for this batch, so nothing was kept."
-        set_status(last_error=msg)
+        msg = NO_SEARCH_HELP
+        set_status(last_error=msg, search_failed_at=int(time.time()))
         return {"ok": False, "message": msg, "cost": spent}
 
     kept = []
@@ -935,7 +1006,7 @@ def _generate_locked(settings, manual, caller, now):
     msg = (f"Added {len(kept)} new item{'s' if len(kept) != 1 else ''}"
            f" ({dropped} dropped as duplicates or unconfirmed), cost ${spent:.4f}.")
     log(msg)
-    set_status(last_error="", last_batch=msg)
+    set_status(last_error="", last_batch=msg, search_failed_at=0)
     return {"ok": True, "message": msg, "kept": len(kept), "proposed": proposed, "cost": spent}
 
 
@@ -1243,6 +1314,11 @@ class Daemon:
         # record, so space attempts out here or it would retry every card.
         if time.time() - self.last_attempt < settings["min_refill_minutes"] * 60:
             return
+        # After a batch came back without a web search, don't keep paying for
+        # more until the operator fixes the key (Test key clears this).
+        failed = _read_json(STATUS_FILE, {}).get("search_failed_at", 0) or 0
+        if time.time() - failed < 6 * 3600:
+            return
         self.last_attempt = time.time()
         self.refill_thread = threading.Thread(target=generate_batch, args=(settings,), daemon=True)
         self.refill_thread.start()
@@ -1334,6 +1410,7 @@ def view():
             "items": items[:200],
         },
         "status": status if isinstance(status, dict) else {},
+        "last_call": _read_json(LAST_CALL_FILE, {}),
     }
 
 

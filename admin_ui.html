@@ -891,7 +891,7 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
           <label>Card title <span class="muted">(optional, defaults to the lake name)</span><input type="text" id="lfTitle" maxlength="60"></label>
           <label>Gemini API key <span class="muted" id="lfKeyState"></span>
             <span class="lf-inline"><input type="password" id="lfKey" autocomplete="off" placeholder="paste a new key to replace">
-            <button id="btnLfKey">Save key</button></span>
+            <button id="btnLfKey">Save key</button><button id="btnLfTest" title="One small search to check the key, model and Google Search (a fraction of a cent)">Test key</button></span>
             <span class="muted">Create one at <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">aistudio.google.com/api-keys</a>.
               Billing must be on for Google Search grounding. Stored like your other secrets, never shown again.</span></label>
         </div>
@@ -936,6 +936,8 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
           <div><div class="muted" style="margin-bottom:6px">On the card right now</div>
             <img id="lfNow" class="lf-now" alt=""></div>
         </div>
+        <details style="margin-top:10px"><summary>Last call to Google (for troubleshooting)</summary>
+          <table class="kv" id="lfLastCall" style="margin-top:8px"></table></details>
         <details style="margin-top:14px"><summary>Browse the library (<span id="lfItemCount">0</span>)</summary>
           <div id="lfItems" class="lf-items"></div></details>
       </div>
@@ -1646,9 +1648,21 @@ function renderFacts(fillForm) {
   const notes = [];
   if (st.generating) notes.push("Generating a batch now (a minute or two)…");
   if (st.last_batch) notes.push(esc(st.last_batch));
+  if (st.last_test) notes.push(`<span style="color:${st.last_test_ok ? "var(--green)" : "var(--orange)"}">Key test: ${esc(st.last_test)}</span>`);
   if (st.last_error) notes.push(`<span style="color:var(--orange)">${esc(st.last_error)}</span>`);
   if (st.note && !st.current) notes.push(esc(st.note));
+  if (!s.enabled) notes.push(`<span style="color:var(--orange)">"Show the card on stream" is off, so nothing appears on air yet.</span>`);
   $("lfBankNote").innerHTML = notes.join("<br>");
+  const lc = lf.last_call || {};
+  $("lfLastCall").innerHTML = lc.at ? kv([
+    ["When", new Date(lc.at * 1000).toLocaleString()], ["Model", lc.model || ""],
+    ["Result", lc.error || `HTTP ${lc.http_status}, finish: ${lc.finish_reason || "?"}`],
+    ["Web searches", (lc.search_queries || []).join(" | ") || "none"],
+    ["Sources", (lc.sources || []).join(", ") || "none"],
+    ["Grounding fields", (lc.grounding_keys || []).join(", ") || "none returned"],
+    ["Tokens", JSON.stringify(lc.usage || {})],
+    ["Reply starts", (lc.text_start || "").slice(0, 600)],
+  ].map(([k, v]) => [k, esc(v)])) : `<tr><td class="muted">No calls yet</td></tr>`;
   $("lfNow").src = "/api/overlay/facts?t=" + Date.now();
   $("lfItemCount").textContent = b.count;
   $("lfItems").innerHTML = b.items.map(it => {
@@ -1719,6 +1733,12 @@ $("btnLfKey").addEventListener("click", async () => {
       body: JSON.stringify({ name: "gemini_api_key", value: v }) });
     $("lfKey").value = ""; toast(r.message); loadFacts(true);
   } catch (e) { toast("Key not saved: " + e.message, true); }
+});
+$("btnLfTest").addEventListener("click", async () => {
+  $("btnLfTest").disabled = true; toast("Testing the key with one small search…");
+  try { const r = await api("/api/facts/test", { method: "POST" }); toast(r.message, !r.ok); }
+  catch (e) { toast(e.message, true); }
+  $("btnLfTest").disabled = false; setTimeout(() => loadFacts(true), 500);
 });
 async function lfPost(path, okMsg) {
   try { const r = await api(path, { method: "POST" }); toast(r.message || okMsg); setTimeout(() => loadFacts(true), 800); }
