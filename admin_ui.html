@@ -1710,7 +1710,7 @@ function renderFacts(fillForm) {
   if (s.chat_enabled && c.connected) { cp = "CHAT CONNECTED"; cc = "pill live"; }
   else if (s.chat_enabled) { cp = "WAITING"; cc = "pill warn"; }
   $("lfChatPill").textContent = cp; $("lfChatPill").className = cc;
-  $("lfBoardDefault").textContent = (s.title || s.lake_name || "Lake") + " Trivia Legends";
+  $("lfBoardDefault").textContent = (s.title || s.lake_name || "Lake") + " Trivia Leaderboard";
   const cn = [];
   if (c.delay) $("lfDelayNow").textContent = `Using ${c.delay.seconds}s (${c.delay.source})`;
   if (s.chat_enabled && !c.connected && c.reason) cn.push(`<span style="color:var(--orange)">Not playing right now: ${esc(c.reason)}.</span>`);
