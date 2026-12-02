@@ -83,14 +83,15 @@ class LakeFactsTest(unittest.TestCase):
         # a source is only shown when Google actually returned it
         self.assertEqual(items[0]["source"], "ontario.ca")
         self.assertIn(items[1]["source"], ("ontario.ca", "wikipedia.org"))
-        self.assertIn("Fact-check", self.prompts[1])
+        self.assertIn("look up each", self.prompts[1])
 
     def test_unsearched_fact_check_keeps_nothing(self):
         gen = gemini_reply([FACT_A], queries=(), chunks=())
         check = gemini_reply([{"n": 1, "verdict": "true"}], queries=(), chunks=())
-        r = self.L.generate_batch(self.settings, caller=self.caller(gen, check), now=self.now)
+        r = self.L.generate_batch(self.settings, caller=self.caller(gen, check, check), now=self.now)
         self.assertFalse(r["ok"])
         self.assertIn("from memory", r["message"])
+        self.assertIn("did not use Google Search", self.prompts[2])
         self.assertEqual(self.L.load_bank()["items"], [])
 
     def test_unsearched_draft_is_kept_once_the_fact_check_searched(self):
@@ -107,6 +108,31 @@ class LakeFactsTest(unittest.TestCase):
         r = self.L.generate_batch(s, caller=self.caller(gen), now=self.now)
         self.assertFalse(r["ok"])
         self.assertEqual(self.L.load_bank()["items"], [])
+
+    def test_fact_check_retries_an_unsearched_group(self):
+        gen = gemini_reply([FACT_A])
+        lazy = gemini_reply([{"n": 1, "verdict": "true"}], queries=(), chunks=())
+        good = gemini_reply([{"n": 1, "verdict": "true", "source": "ontario.ca"}])
+        r = self.L.generate_batch(self.settings, caller=self.caller(gen, lazy, good), now=self.now)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(self.L.load_bank()["items"]), 1)
+
+    def test_fact_check_runs_in_small_groups(self):
+        texts = ["Common loons nest along the quiet northern bays every summer season.",
+                 "Thousands of ice fishing huts dot the frozen surface each February.",
+                 "Two wooden steamships sank near the narrows during an 1890s storm.",
+                 "More than forty islands carry cottages built before the Second World War.",
+                 "Retreating glaciers carved the basin roughly twelve thousand years ago.",
+                 "Spawning whitefish crowd the shallow shoals late every autumn.",
+                 "A winter carnival with snow sculptures has run in town since 1960."]
+        facts = [dict(FACT_A, headline=f"H{i}", text=t) for i, t in enumerate(texts)]
+        gen = gemini_reply(facts)
+        g1 = gemini_reply([{"n": n, "verdict": "true"} for n in range(1, 6)])
+        g2 = gemini_reply([{"n": 1, "verdict": "true"}, {"n": 2, "verdict": "false"}])
+        r = self.L.generate_batch(self.settings, caller=self.caller(gen, g1, g2), now=self.now)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(self.L.load_bank()["items"]), 6)
+        self.assertEqual(len(self.prompts), 3)
 
     def test_without_verify_needs_grounding_support(self):
         s = dict(self.settings, verify=False)

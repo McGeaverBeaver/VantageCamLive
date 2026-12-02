@@ -76,6 +76,7 @@ EST_TOOL_INPUT_TOKENS = 12000
 EST_SEARCH_QUERIES = 6
 MAX_BANK = 600
 REMEMBER_DELETED = 300
+VERIFY_GROUP = 5
 
 # Prices in USD per 1M tokens; search in USD per 1,000 billable units.
 # search_unit "query": every Google search the model runs is billed (Gemini 3).
@@ -454,8 +455,8 @@ def build_generation_prompt(settings, n_fact, n_quiz, avoid):
     year = datetime.date.today().year
     lines = [
         f"Lake: {lake}{where}. Today's date is {datetime.date.today().isoformat()}.",
-        "Step 1 - research. Do not write anything from memory. Run Google searches first, "
-        "for example:",
+        f"Use Google Search to research {lake}. Do not write anything from memory. "
+        "Run these searches first:",
         f'  "{lake} history"',
         f'  "{lake} legend OR folklore"',
         f'  "{lake} fish and wildlife"',
@@ -463,7 +464,7 @@ def build_generation_prompt(settings, n_fact, n_quiz, avoid):
         f'  "{lake} interesting facts"',
         f'  "{lake} news {year}"',
         "and any follow-up searches you need to confirm each detail.",
-        f"Step 2 - write {n_fact} facts and {n_quiz} quiz questions about it, using only what "
+        f"Then write {n_fact} facts and {n_quiz} quiz questions about it, using only what "
         "the search results say.",
         f"Use these categories, spread across them: {cats}.",
         "Cover the whole timeline: geology and how the lake formed, Indigenous history, "
@@ -487,19 +488,23 @@ def statement_of(item):
     return item["text"]
 
 
-def build_verify_prompt(settings, items):
+def build_verify_prompt(settings, items, insist=False):
     lake = settings["lake_name"]
     where = f" ({settings['lake_region']})" if settings["lake_region"] else ""
-    lines = [
-        f"Fact-check each numbered item about {lake}{where}. Run at least one Google search "
-        "for EVERY item before giving its verdict (a suggested search follows each item). "
-        "Never judge an item from memory.",
-        'For each item answer "true" only if reliable sources confirm every detail '
-        "(names, numbers, dates, places) and it is about this lake. Answer \"false\" if any "
-        'detail is wrong and "unsure" if you cannot confirm it. For a legend, "true" means '
-        "sources confirm the legend is really told AND the item presents it as a legend, not "
-        "as fact. For a quiz, the marked answer must be correct and every other choice wrong.",
-        'Reply with JSON only: [{"n":<number>,"verdict":"true|false|unsure","source":"<website name>"}]',
+    lines = []
+    if insist:
+        lines.append("Your previous answer did not use Google Search, so it could not be accepted. "
+                     "This time you must call Google Search before answering.")
+    lines += [
+        f"Use Google Search to look up each of these statements about {lake}{where}. "
+        "Run the suggested search under each one (and more if needed), then judge it ONLY "
+        "by what the search results say - never from memory.",
+        'Verdict "true" only if the results confirm every detail (names, numbers, dates, '
+        'places) and it is about this lake; "false" if any detail is wrong; "unsure" if the '
+        'results do not confirm it. For a legend, "true" means the results show the legend '
+        "is really told AND the item presents it as a legend. For a quiz, the marked answer "
+        "must be correct and every other choice wrong.",
+        'Reply with JSON only: [{"n":<number>,"verdict":"true|false|unsure","source":"<website the result came from>"}]',
         "",
     ]
     for i, item in enumerate(items, 1):
@@ -989,32 +994,47 @@ def _generate_locked(settings, manual, caller, now):
 
     kept = []
     if settings["verify"] and fresh:
-        ok, why = can_spend(settings, worst_case_cost(settings, 4000), now=now)
-        if not ok:
-            set_status(last_error=f"Paused: {why}")
-            return {"ok": False, "message": f"Fact-check skipped ({why}); nothing kept.", "cost": spent}
-        try:
-            vtext, vground, vmeta = caller(build_verify_prompt(settings, fresh))
-        except GeminiError as e:
-            set_status(last_error=f"fact-check failed: {e}")
-            return {"ok": False, "message": f"Fact-check failed, nothing kept: {e}", "cost": spent}
-        spent += record_usage(settings, vmeta, now)
-        verdicts = {}
-        for v in extract_json_array(vtext):
-            if isinstance(v, dict) and isinstance(v.get("n"), int):
-                verdicts[v["n"]] = v
-        vtitles = titles + [c["title"] or c["uri"] for c in vground["chunks"]]
-        if not (vground["chunks"] or vground["queries"]):
-            msg = NO_SEARCH_HELP
-            set_status(last_error=msg, search_failed_at=int(time.time()))
-            return {"ok": False, "message": msg, "cost": spent}
-        if True:
-            for i, it in enumerate(fresh, 1):
+        # Small groups: Gemini searches far more reliably when asked to look up
+        # a handful of statements than when handed twenty at once. A group whose
+        # reply did not search is asked once more; if it still did not search,
+        # its items are dropped.
+        searched_any = False
+        for g in range(0, len(fresh), VERIFY_GROUP):
+            group = fresh[g:g + VERIFY_GROUP]
+            for attempt in range(2):
+                ok, why = can_spend(settings, worst_case_cost(settings, 3000), now=now)
+                if not ok:
+                    set_status(last_error=f"Paused: {why}")
+                    break
+                try:
+                    vtext, vground, vmeta = caller(build_verify_prompt(settings, group, insist=attempt > 0))
+                except GeminiError as e:
+                    set_status(last_error=f"fact-check failed: {e}")
+                    break
+                spent += record_usage(settings, vmeta, now)
+                if vground["chunks"] or vground["queries"]:
+                    break
+            else:
+                continue          # both attempts unsearched - group dropped
+            if not (vground["chunks"] or vground["queries"]):
+                continue          # budget or API error - group dropped
+            searched_any = True
+            verdicts = {}
+            for v in extract_json_array(vtext):
+                if isinstance(v, dict) and isinstance(v.get("n"), int):
+                    verdicts[v["n"]] = v
+            vtitles = titles + [c["title"] or c["uri"] for c in vground["chunks"]]
+            for i, it in enumerate(group, 1):
                 v = verdicts.get(i) or {}
                 if str(v.get("verdict", "")).lower() == "true":
                     it["source"] = pick_source(it, vtitles, v.get("source", ""))
                     it["verified"] = "fact-checked"
                     kept.append(it)
+        if not searched_any:
+            msg = NO_SEARCH_HELP
+            set_status(last_error=msg, search_failed_at=int(time.time()))
+            _record_batch(settings, now, proposed, 0, spent, manual)
+            return {"ok": False, "message": msg, "cost": spent}
     elif fresh:
         support = supported_by_grounding(fresh, text, grounding)
         for it, idx in zip(fresh, support):
