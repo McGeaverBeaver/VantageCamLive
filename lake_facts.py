@@ -451,9 +451,20 @@ def build_generation_prompt(settings, n_fact, n_quiz, avoid):
     lake = settings["lake_name"]
     where = f" ({settings['lake_region']})" if settings["lake_region"] else ""
     cats = ", ".join(f'"{k}" ({CATEGORIES[k]})' for k in settings["categories"])
+    year = datetime.date.today().year
     lines = [
-        f"Lake: {lake}{where}.",
-        f"Write {n_fact} facts and {n_quiz} quiz questions about it.",
+        f"Lake: {lake}{where}. Today's date is {datetime.date.today().isoformat()}.",
+        "Step 1 - research. Do not write anything from memory. Run Google searches first, "
+        "for example:",
+        f'  "{lake} history"',
+        f'  "{lake} legend OR folklore"',
+        f'  "{lake} fish and wildlife"',
+        f'  "{lake} how it formed geology"',
+        f'  "{lake} interesting facts"',
+        f'  "{lake} news {year}"',
+        "and any follow-up searches you need to confirm each detail.",
+        f"Step 2 - write {n_fact} facts and {n_quiz} quiz questions about it, using only what "
+        "the search results say.",
         f"Use these categories, spread across them: {cats}.",
         "Cover the whole timeline: geology and how the lake formed, Indigenous history, "
         "early explorers and settlers, industry and logging, cottages and tourism, wildlife "
@@ -480,7 +491,9 @@ def build_verify_prompt(settings, items):
     lake = settings["lake_name"]
     where = f" ({settings['lake_region']})" if settings["lake_region"] else ""
     lines = [
-        f"Fact-check each numbered item about {lake}{where} with Google Search.",
+        f"Fact-check each numbered item about {lake}{where}. Run at least one Google search "
+        "for EVERY item before giving its verdict (a suggested search follows each item). "
+        "Never judge an item from memory.",
         'For each item answer "true" only if reliable sources confirm every detail '
         "(names, numbers, dates, places) and it is about this lake. Answer \"false\" if any "
         'detail is wrong and "unsure" if you cannot confirm it. For a legend, "true" means '
@@ -490,7 +503,9 @@ def build_verify_prompt(settings, items):
         "",
     ]
     for i, item in enumerate(items, 1):
+        hook = item.get("headline") or item.get("question") or item.get("text", "")[:60]
         lines.append(f"{i}. [{item['category']}] {statement_of(item)}")
+        lines.append(f'   search: "{lake} {hook}"')
     return "\n".join(lines)
 
 
@@ -502,10 +517,10 @@ class GeminiError(Exception):
     pass
 
 
-NO_SEARCH_HELP = ("Google did not run a web search, so nothing was kept. This almost always means "
-                  "Google Search grounding is not available for this API key: it needs billing "
-                  "turned on for the key's Google Cloud project (the free tier does not include "
-                  "search on Gemini 3 models). Use \"Test key\" after turning billing on.")
+NO_SEARCH_HELP = ("Gemini answered from memory instead of running a Google search, so nothing "
+                  "was kept (unchecked facts never go on air). If \"Test key\" also reports no "
+                  "search, Google Search grounding is not enabled for the key: it needs billing "
+                  "on the key's Google Cloud project.")
 
 
 def _diagnose(model, status, data, error=""):
@@ -527,8 +542,10 @@ def _diagnose(model, status, data, error=""):
             "text_start": "".join(p.get("text", "") for p in parts
                                   if isinstance(p, dict) and not p.get("thought"))[:1500],
         })
+    calls = _read_json(LAST_CALL_FILE, {})
+    calls = calls.get("calls", []) if isinstance(calls, dict) else []
     try:
-        _write_json(LAST_CALL_FILE, info)
+        _write_json(LAST_CALL_FILE, {"calls": ([info] + calls)[:4]})
     except OSError:
         pass
 
@@ -909,6 +926,18 @@ def generate_batch(settings=None, manual=False, caller=None, now=None):
         lock.__exit__(None, None, None)
 
 
+def _record_batch(settings, now, proposed, kept, spent, manual):
+    """Log a batch that added nothing, so the refill policy spaces retries."""
+    def fn(b):
+        if b.get("lake") and norm(b["lake"]) != norm(settings["lake_name"]):
+            b["items"], b["deleted"], b["batches"] = [], [], []
+        b["lake"] = settings["lake_name"]
+        b["batches"] = (b.get("batches", []) + [{
+            "at": int(now), "day": today(now), "proposed": proposed, "kept": kept,
+            "cost": round(spent, 6), "manual": bool(manual)}])[-200:]
+    _update_bank(fn)
+
+
 def _generate_locked(settings, manual, caller, now):
     now = now if now is not None else time.time()
     bank = bank_for_lake(load_bank(), settings)
@@ -944,9 +973,18 @@ def _generate_locked(settings, manual, caller, now):
             keys.append(k)
     titles = [c["title"] or c["uri"] for c in grounding["chunks"]]
 
-    if not grounding["chunks"] and not grounding["queries"]:
+    # With the fact-check on, the second (searched) call is the guard, so a
+    # first draft written without searching can still be checked. Without
+    # it, the draft itself must come from search results.
+    if not settings["verify"] and not grounding["chunks"] and not grounding["queries"]:
         msg = NO_SEARCH_HELP
         set_status(last_error=msg, search_failed_at=int(time.time()))
+        return {"ok": False, "message": msg, "cost": spent}
+    if not fresh:
+        msg = ("Gemini's reply had no usable new items" + (" (all duplicates)" if proposed else
+               " (see 'Last call to Google' below)") + f", cost ${spent:.4f}.")
+        set_status(last_error=msg)
+        _record_batch(settings, now, proposed, 0, spent, manual)
         return {"ok": False, "message": msg, "cost": spent}
 
     kept = []
@@ -966,7 +1004,11 @@ def _generate_locked(settings, manual, caller, now):
             if isinstance(v, dict) and isinstance(v.get("n"), int):
                 verdicts[v["n"]] = v
         vtitles = titles + [c["title"] or c["uri"] for c in vground["chunks"]]
-        if vground["chunks"] or vground["queries"]:
+        if not (vground["chunks"] or vground["queries"]):
+            msg = NO_SEARCH_HELP
+            set_status(last_error=msg, search_failed_at=int(time.time()))
+            return {"ok": False, "message": msg, "cost": spent}
+        if True:
             for i, it in enumerate(fresh, 1):
                 v = verdicts.get(i) or {}
                 if str(v.get("verdict", "")).lower() == "true":
@@ -1410,7 +1452,7 @@ def view():
             "items": items[:200],
         },
         "status": status if isinstance(status, dict) else {},
-        "last_call": _read_json(LAST_CALL_FILE, {}),
+        "last_calls": (_read_json(LAST_CALL_FILE, {}) or {}).get("calls", []),
     }
 
 

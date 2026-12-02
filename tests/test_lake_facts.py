@@ -85,9 +85,26 @@ class LakeFactsTest(unittest.TestCase):
         self.assertIn(items[1]["source"], ("ontario.ca", "wikipedia.org"))
         self.assertIn("Fact-check", self.prompts[1])
 
-    def test_ungrounded_batch_is_discarded(self):
+    def test_unsearched_fact_check_keeps_nothing(self):
         gen = gemini_reply([FACT_A], queries=(), chunks=())
-        r = self.L.generate_batch(self.settings, caller=self.caller(gen), now=self.now)
+        check = gemini_reply([{"n": 1, "verdict": "true"}], queries=(), chunks=())
+        r = self.L.generate_batch(self.settings, caller=self.caller(gen, check), now=self.now)
+        self.assertFalse(r["ok"])
+        self.assertIn("from memory", r["message"])
+        self.assertEqual(self.L.load_bank()["items"], [])
+
+    def test_unsearched_draft_is_kept_once_the_fact_check_searched(self):
+        gen = gemini_reply([FACT_A], queries=(), chunks=())
+        check = gemini_reply([{"n": 1, "verdict": "true", "source": "ontario.ca"}])
+        r = self.L.generate_batch(self.settings, caller=self.caller(gen, check), now=self.now)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.L.load_bank()["items"][0]["source"], "ontario.ca")
+        self.assertIn('search: "Lake of Bays Steamers arrive"', self.prompts[1])
+
+    def test_unsearched_draft_without_fact_check_is_dropped(self):
+        s = dict(self.settings, verify=False)
+        gen = gemini_reply([FACT_A], queries=(), chunks=())
+        r = self.L.generate_batch(s, caller=self.caller(gen), now=self.now)
         self.assertFalse(r["ok"])
         self.assertEqual(self.L.load_bank()["items"], [])
 

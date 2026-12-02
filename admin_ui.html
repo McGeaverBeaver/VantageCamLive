@@ -936,7 +936,7 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
           <div><div class="muted" style="margin-bottom:6px">On the card right now</div>
             <img id="lfNow" class="lf-now" alt=""></div>
         </div>
-        <details style="margin-top:10px"><summary>Last call to Google (for troubleshooting)</summary>
+        <details style="margin-top:10px"><summary>Last calls to Google (for troubleshooting)</summary>
           <table class="kv" id="lfLastCall" style="margin-top:8px"></table></details>
         <details style="margin-top:14px"><summary>Browse the library (<span id="lfItemCount">0</span>)</summary>
           <div id="lfItems" class="lf-items"></div></details>
@@ -1653,16 +1653,16 @@ function renderFacts(fillForm) {
   if (st.note && !st.current) notes.push(esc(st.note));
   if (!s.enabled) notes.push(`<span style="color:var(--orange)">"Show the card on stream" is off, so nothing appears on air yet.</span>`);
   $("lfBankNote").innerHTML = notes.join("<br>");
-  const lc = lf.last_call || {};
-  $("lfLastCall").innerHTML = lc.at ? kv([
-    ["When", new Date(lc.at * 1000).toLocaleString()], ["Model", lc.model || ""],
+  const calls = lf.last_calls || [];
+  $("lfLastCall").innerHTML = calls.length ? calls.map((lc, i) => kv([
+    [i === 0 ? "Latest call" : "Earlier call", new Date(lc.at * 1000).toLocaleString() + " · " + (lc.model || "")],
     ["Result", lc.error || `HTTP ${lc.http_status}, finish: ${lc.finish_reason || "?"}`],
     ["Web searches", (lc.search_queries || []).join(" | ") || "none"],
     ["Sources", (lc.sources || []).join(", ") || "none"],
-    ["Grounding fields", (lc.grounding_keys || []).join(", ") || "none returned"],
     ["Tokens", JSON.stringify(lc.usage || {})],
-    ["Reply starts", (lc.text_start || "").slice(0, 600)],
-  ].map(([k, v]) => [k, esc(v)])) : `<tr><td class="muted">No calls yet</td></tr>`;
+    ["Reply starts", (lc.text_start || "").slice(0, 500)],
+  ].map(([k, v]) => [k, esc(v)]))).join(`<tr><td colspan="2"><hr style="border:0;border-top:1px solid var(--border)"></td></tr>`)
+    : `<tr><td class="muted">No calls yet</td></tr>`;
   $("lfNow").src = "/api/overlay/facts?t=" + Date.now();
   $("lfItemCount").textContent = b.count;
   $("lfItems").innerHTML = b.items.map(it => {
