@@ -33,6 +33,7 @@ SLOTS = {
     "tl": "Sponsor — Top Left",
     "tr": "Sponsor — Top Right",
     "weather": "Weather + Alerts",
+    "facts": "Lake Facts & Trivia",
 }
 
 
@@ -53,6 +54,9 @@ def defaults():
         "tr": {"x": CANVAS_W - tr - 20, "y": 20, "w": tr, "h": tr, "enabled": True},
         "weather": {"x": CANVAS_W - wx - 20, "y": CANVAS_H - wy - 20,
                     "w": wx, "h": wy, "enabled": True},
+        # Off until the operator turns Lake Facts on, so installs without it
+        # never pay for an extra blend.
+        "facts": {"x": 20, "y": CANVAS_H - 420 - 20, "w": 1100, "h": 420, "enabled": False},
     }
 
 

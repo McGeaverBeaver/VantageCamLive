@@ -54,6 +54,7 @@ import events
 import redact
 import relays
 import secrets_store
+import lake_facts
 
 # ==============================================================================
 #  CONFIGURATION
@@ -128,6 +129,8 @@ WEATHER_COMBINED_FLASH = os.path.join(CONFIG_DIR, "weather_combined_flash.png")
 WEATHER_META = os.path.join(CONFIG_DIR, "weather_combined_meta.txt")
 AD_FINAL_TL = os.path.join(CONFIG_DIR, "current_ad_tl.png")
 AD_FINAL_TR = os.path.join(CONFIG_DIR, "current_ad_tr.png")
+FACTS_LIST = os.path.join(CONFIG_DIR, "facts_list.txt")
+FACTS_PNG = os.path.join(CONFIG_DIR, "facts_overlay.png")
 
 LOG_FILES = {
     "watchdog": os.path.join(CONFIG_DIR, "watchdog.log"),
@@ -718,8 +721,10 @@ class PreviewManager:
                              f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease",
                              "0:0"))
         for slot, playlist in (("tl", AD_PLAYLIST_TL), ("tr", AD_PLAYLIST_TR),
-                               ("weather", WEATHER_LIST)):
+                               ("weather", WEATHER_LIST), ("facts", FACTS_LIST)):
             if slot == "weather" and not WEATHER_ENABLED:
+                continue
+            if slot == "facts" and not os.path.exists(FACTS_LIST):
                 continue
             if not layout[slot]["enabled"]:
                 continue
@@ -1466,6 +1471,7 @@ OVERLAY_FILES = {
     "tl": AD_FINAL_TL,
     "tr": AD_FINAL_TR,
     "fallback": FALLBACK_IMAGE,
+    "facts": FACTS_PNG,
 }
 
 MIME_BY_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -1522,8 +1528,14 @@ def replace_secret(name, value):
                           "Saved - applies on the next encoder start."), 200
         return True, "Saved - applies on the next encoder start.", 200
     if applies == "immediate":
-        return True, "Saved - in effect now (your browser will ask you to log in again).", 200
+        if name == "admin_pass":
+            return True, "Saved - in effect now (your browser will ask you to log in again).", 200
+        return True, "Saved - in effect now.", 200
     return True, "Saved - restart the container to apply it.", 200
+
+
+def norm_lake(name):
+    return lake_facts.norm(name or "")
 
 
 def password_is_usable():
@@ -1679,6 +1691,10 @@ class AdminHandler(BaseHTTPRequestHandler):
                 "labels": overlay_layout.SLOTS,
                 "weather_enabled": WEATHER_ENABLED,
             })
+        elif path == "/api/facts":
+            self.send_json(lake_facts.view())
+        elif path == "/api/facts/sample":
+            self._serve_facts_sample(query)
         elif path == "/api/sponsors":
             try:
                 days = max(1, min(365, int((query.get("days") or ["30"])[0])))
@@ -1953,6 +1969,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._handle_scene_background()
         elif path == "/api/sponsors/schedule":
             self._handle_sponsor_schedule()
+        elif path.startswith("/api/facts/"):
+            self._handle_facts(path[len("/api/facts/"):], query)
         elif path == "/api/ads/upload":
             self._handle_ad_upload()
         elif path == "/api/ads/delete":
@@ -2024,6 +2042,12 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
 
         saved = overlay_layout.save(overlays)
+        # The facts box checkbox and the Lake Facts "Show on stream" switch are
+        # the same setting - keep them in step whichever one was used.
+        facts_settings = lake_facts.load_settings()
+        if facts_settings["enabled"] != saved["facts"]["enabled"]:
+            facts_settings["enabled"] = saved["facts"]["enabled"]
+            lake_facts.save_settings(facts_settings)
         log(f"Overlay layout saved: " + ", ".join(
             f"{k}={v['w']}x{v['h']}@{v['x']},{v['y']}{'' if v['enabled'] else ' (off)'}"
             for k, v in saved.items()))
@@ -2045,6 +2069,80 @@ class AdminHandler(BaseHTTPRequestHandler):
 
         self.send_json({"ok": True, "applied": applied, "message": detail,
                         "overlays": saved})
+
+    # ---------------- Lake Facts & Trivia ----------------
+
+    def _serve_facts_sample(self, query):
+        """The facts card at a given box size, for the layout editor."""
+        def dim(key, fallback, hi):
+            try:
+                return max(64, min(hi, int(float((query.get(key) or [fallback])[0]))))
+            except ValueError:
+                return fallback
+        w = dim("w", 1100, overlay_layout.CANVAS_W)
+        h = dim("h", 420, overlay_layout.CANVAS_H)
+        img = lake_facts.render_card(lake_facts.sample_item(), w, h, lake_facts.load_settings())
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        self.send_bytes(buf.getvalue(), "image/png")
+
+    def _handle_facts(self, action, query):
+        if action == "settings":
+            body = self._read_body(limit=32768)
+            try:
+                raw = json.loads(body or b"{}")
+            except ValueError:
+                self.send_json({"error": "invalid JSON"}, 400)
+                return
+            if not isinstance(raw, dict):
+                self.send_json({"error": "expected an object"}, 400)
+                return
+            before = lake_facts.load_settings()
+            saved = lake_facts.save_settings({**before, **raw})
+            # "Show on stream" is the facts box's on/off switch in the layout,
+            # so the encoder only blends the card while the feature is on.
+            layout = overlay_layout.load()
+            message = "Saved."
+            if layout["facts"]["enabled"] != saved["enabled"]:
+                layout["facts"]["enabled"] = saved["enabled"]
+                overlay_layout.save(layout)
+                preview.stop()
+                message = "Saved. Restart the stream to add or remove the card on air."
+                if (query.get("apply") or [""])[0].lower() in ("1", "true", "yes"):
+                    ok, msg = signal_broadcast_restart("lake facts switched "
+                                                       + ("on" if saved["enabled"] else "off"))
+                    message = ("Saved - the encoder is restarting to "
+                               + ("add" if saved["enabled"] else "remove")
+                               + " the card (a few seconds of interruption on air)."
+                               if ok else f"Saved, but the broadcast could not be restarted: {msg}")
+            if norm_lake(before["lake_name"]) != norm_lake(saved["lake_name"]) and saved["lake_name"]:
+                message += " New lake: a fresh library will be built for it."
+            log(f"Lake Facts settings saved (enabled={saved['enabled']}, model={lake_facts.model_id(saved)}, "
+                f"daily cap ${saved['daily_limit_usd']}, total cap ${saved['total_limit_usd']})")
+            self.send_json({"ok": True, "message": message, **lake_facts.view()})
+        elif action == "generate":
+            def run():
+                result = lake_facts.generate_batch(manual=True)
+                log(f"Lake Facts manual batch: {result.get('message')}")
+            threading.Thread(target=run, daemon=True, name="facts-generate").start()
+            self.send_json({"ok": True, "message": "Generating a batch - this takes a minute or two."})
+        elif action == "next":
+            lake_facts.request_next()
+            self.send_json({"ok": True, "message": "Skipping to the next card."})
+        elif action == "delete":
+            item_id = (query.get("id") or [""])[0]
+            ok = lake_facts.delete_item(item_id)
+            self.send_json({"ok": ok, "message": "Deleted - it won't come back." if ok else "Not found."},
+                           200 if ok else 404)
+        elif action == "clear":
+            lake_facts.clear_bank()
+            log("Lake Facts library cleared from the WebUI")
+            self.send_json({"ok": True, "message": "Library cleared - it will be rebuilt."})
+        elif action == "reset-total":
+            lake_facts.reset_total()
+            self.send_json({"ok": True, "message": "Lifetime spend counter reset."})
+        else:
+            self.send_json({"error": "unknown action"}, 404)
 
     # ---------------- scenes & the program/preview buses ----------------
 

@@ -141,6 +141,7 @@ AD_PLAYLIST_TL="$WORKDIR/ad_playlist_tl.txt"
 AD_FINAL_TR="$WORKDIR/current_ad_tr.png"
 AD_TEMP_TR="$WORKDIR/temp_ad_tr.png"
 AD_PLAYLIST_TR="$WORKDIR/ad_playlist_tr.txt"
+FACTS_LIST="$WORKDIR/facts_list.txt"   # Lake Facts & Trivia card (lake_facts.py)
 FALLBACK_ENABLED="${FALLBACK_ENABLED:-true}"
 FALLBACK_IMAGE="$WORKDIR/fallback.png"
 # --- SCENES (the "away" cards that can take over without restarting FFmpeg) ---
@@ -606,13 +607,16 @@ load_overlay_layout() {
     : "${LAYOUT_TR_W:=$SCALE_ADS_TR}"  "${LAYOUT_TR_H:=$SCALE_ADS_TR}"  "${LAYOUT_TR_ENABLED:=1}"
     : "${LAYOUT_WEATHER_X:=1640}" "${LAYOUT_WEATHER_Y:=920}"
     : "${LAYOUT_WEATHER_W:=900}"  "${LAYOUT_WEATHER_H:=500}" "${LAYOUT_WEATHER_ENABLED:=1}"
+    : "${LAYOUT_FACTS_X:=20}"     "${LAYOUT_FACTS_Y:=1000}"
+    : "${LAYOUT_FACTS_W:=1100}"   "${LAYOUT_FACTS_H:=420}"  "${LAYOUT_FACTS_ENABLED:=0}"
 }
 layout_summary() {
-    local tl_off tr_off wx_off
+    local tl_off tr_off wx_off fx_off
     [ "$LAYOUT_TL_ENABLED" = "1" ] || tl_off=" (off)"
     [ "$LAYOUT_TR_ENABLED" = "1" ] || tr_off=" (off)"
     [ "$LAYOUT_WEATHER_ENABLED" = "1" ] || wx_off=" (off)"
-    echo "TL ${LAYOUT_TL_W}x${LAYOUT_TL_H}@${LAYOUT_TL_X},${LAYOUT_TL_Y}${tl_off} | TR ${LAYOUT_TR_W}x${LAYOUT_TR_H}@${LAYOUT_TR_X},${LAYOUT_TR_Y}${tr_off} | Weather ${LAYOUT_WEATHER_W}x${LAYOUT_WEATHER_H}@${LAYOUT_WEATHER_X},${LAYOUT_WEATHER_Y}${wx_off}"
+    [ "$LAYOUT_FACTS_ENABLED" = "1" ] || fx_off=" (off)"
+    echo "TL ${LAYOUT_TL_W}x${LAYOUT_TL_H}@${LAYOUT_TL_X},${LAYOUT_TL_Y}${tl_off} | TR ${LAYOUT_TR_W}x${LAYOUT_TR_H}@${LAYOUT_TR_X},${LAYOUT_TR_Y}${tr_off} | Weather ${LAYOUT_WEATHER_W}x${LAYOUT_WEATHER_H}@${LAYOUT_WEATHER_X},${LAYOUT_WEATHER_Y}${wx_off} | Facts ${LAYOUT_FACTS_W}x${LAYOUT_FACTS_H}@${LAYOUT_FACTS_X},${LAYOUT_FACTS_Y}${fx_off}"
 }
 load_overlay_layout
 log "Overlay layout: $(layout_summary)"
@@ -667,6 +671,8 @@ python3 /weather.py blank "$AD_FINAL_TL" "$SCALE_ADS_TL" "$SCALE_ADS_TL"
 echo -e "file '$AD_FINAL_TL'\nduration 10\nfile '$AD_FINAL_TL'" > "$AD_PLAYLIST_TL"
 python3 /weather.py blank "$AD_FINAL_TR" "$SCALE_ADS_TR" "$SCALE_ADS_TR"
 echo -e "file '$AD_FINAL_TR'\nduration 10\nfile '$AD_FINAL_TR'" > "$AD_PLAYLIST_TR"
+# Lake Facts card: transparent until the daemon below has something to show
+python3 /lake_facts.py init >/dev/null 2>&1 || log "[Facts] could not create the blank card"
 
 if [ "$FALLBACK_ENABLED" = "true" ]; then
     log "--- Generating Fallback Screen ---"
@@ -816,6 +822,16 @@ fi
 # (e.g. music) survives container restarts.
 if [ ! -f "/config/audio_mode" ]; then echo "muted" > "/config/audio_mode"; fi
 if [ "$WATCHDOG_ENABLED" = "true" ] && [ "$HAS_YOUTUBE_KEY" = "true" ]; then log "--- Starting Self-Healing Watchdog ---"; python3 /watchdog.py & fi
+
+# --- Lake Facts & Trivia: rotates the saved library onto the card and tops it
+# up from Gemini (rarely - see lake_facts.py). Idle until enabled in the WebUI.
+(
+    while true; do
+        python3 /lake_facts.py run 2>&1 | while IFS= read -r _l; do log "$_l"; done
+        log "[Facts] overlay daemon exited - restarting in 15s"
+        sleep 15
+    done
+) &
 
 # --- Scene scheduler: takes cards to air at clock times or sunrise/sunset.
 # Always supervised, but it does nothing at all until the operator enables it in
@@ -1169,6 +1185,9 @@ build_filter_chain() {
     fi
     if [ "$WEATHER_ENABLED" = "true" ] && [ "$LAYOUT_WEATHER_ENABLED" = "1" ]; then
         add_overlay "$WEATHER_LIST" "$LAYOUT_WEATHER_X" "$LAYOUT_WEATHER_Y" "$LAYOUT_WEATHER_W" "$LAYOUT_WEATHER_H"
+    fi
+    if [ "$LAYOUT_FACTS_ENABLED" = "1" ] && [ -s "$FACTS_LIST" ]; then
+        add_overlay "$FACTS_LIST" "$LAYOUT_FACTS_X" "$LAYOUT_FACTS_Y" "$LAYOUT_FACTS_W" "$LAYOUT_FACTS_H"
     fi
 }
 build_filter_chain

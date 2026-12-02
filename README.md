@@ -65,6 +65,12 @@ Transform a standard security camera feed into a professional broadcast without 
 - **Flashing Warnings** — Extreme weather alerts flash red to grab attention
 - **Self-Healing Assets** — Weather icons auto-download/repair on boot
 
+### Lake Facts & Trivia
+- **Facts, legends and quizzes about your lake** — written by Google Gemini with Google Search, each one fact-checked by a second search before it is kept
+- **A saved library, not live AI** — builds ~120 items once, rotates them (least-shown first) and only asks the AI again about once a month
+- **Spend caps** — daily and lifetime dollar limits, with tokens, searches and cost shown in the WebUI
+- **Move and resize it** like any other overlay; the card is redrawn at the box's exact size
+
 ### Streaming
 - **Direct-to-YouTube Mode** — Single FFmpeg pipeline saves CPU/RAM when no local preview needed
 - **Dynamic Sponsors** — Drag-and-drop logos with automatic Day/Night rotation
@@ -529,6 +535,7 @@ Open `http://<host>:9999/` and log in with `ADMIN_USER` / `ADMIN_PASS`.
 | **Sponsors** | Upload, preview and delete logos per slot and Day/Night mode |
 | **Schedule & Airtime** | Run windows per logo, impression and airtime totals, CSV export, and which set is airing right now |
 | **Weather & Alerts** | The rendered overlay PNGs straight from disk, plus an on-demand regenerate |
+| **Lake Facts & Trivia** | Lake name, Gemini API key, model, topics, timing, the saved library (delete anything you don't like), and spending: tokens, searches and cost per day with daily and lifetime limits |
 | **Audio** | Mute / camera audio / music playlist |
 | **Diagnostics** | Ingest connection probe (DNS → TCP → TLS), stream-key sanity check, restart and retry-now controls |
 | **Logs** | Tail `watchdog`, `ffmpeg` and `weather` logs with the stream key scrubbed out |
@@ -636,8 +643,11 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/ads` / `/api/ads/upload` / `/api/ads/delete` | GET/POST | Sponsor logo management |
 | `/api/ads/image?slot=&mode=&name=` | GET | One sponsor logo (thumbnails in the UI) |
 | `/api/logs?name=watchdog\|ffmpeg\|weather` | GET | Tail logs |
-| `/api/overlay/{weather,tl,tr,fallback}` | GET | Current overlay PNGs (zero CPU) |
+| `/api/overlay/{weather,tl,tr,fallback,facts}` | GET | Current overlay PNGs (zero CPU) |
 | `/api/layout` | GET/POST | Overlay positions (`?apply=true` also restarts the encoder) |
+| `/api/facts` | GET | Lake Facts settings, library, usage and cost |
+| `/api/facts/settings` | POST | Save Lake Facts settings (`?apply=true` restarts the encoder when the card is switched on/off) |
+| `/api/facts/{generate,next,clear,reset-total}` / `/api/facts/delete?id=` | POST | Generate a batch now, skip to the next card, clear the library, reset the lifetime spend counter, delete one item |
 | `/api/layout/reset` | POST | Restore default corner positions |
 | `/api/ingest/check` | POST | DNS → TCP → TLS probe of the configured ingest |
 | `/api/stream/start` \| `/api/stream/stop` | POST | Start/stop broadcasting (persists across restarts) |

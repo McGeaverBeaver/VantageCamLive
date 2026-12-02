@@ -332,6 +332,29 @@
   .ad-item .name { font-size: 11px; color: var(--muted); margin: 6px 0; word-break: break-all; }
   .upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 
+  /* lake facts */
+  .lf-form { display: grid; gap: 12px 18px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 14px; align-items: end; }
+  .lf-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; }
+  .lf-form label .muted { font-weight: 400; }
+  .lf-form input[type=text], .lf-form input[type=password], .lf-form input[type=number] {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 13px; min-width: 0; }
+  .lf-form label.lf-check { flex-direction: row; align-items: center; font-weight: 400; grid-column: 1 / -1; }
+  .lf-inline { display: flex; gap: 8px; align-items: center; }
+  .lf-inline input { flex: 1; }
+  .lf-cats { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; }
+  .lf-cats label { display: flex; gap: 6px; align-items: center; }
+  .lf-now { max-width: min(560px, 100%); border-radius: 8px; display: block;
+    background: repeating-conic-gradient(#2a3340 0% 25%, #1c232d 0% 50%) 50% / 20px 20px; }
+  .lf-items { display: grid; gap: 8px; margin-top: 10px; max-height: 520px; overflow-y: auto; }
+  .lf-item { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border);
+    border-radius: 6px; font-size: 12.5px; background: var(--panel2); }
+  .lf-item .t { flex: 1; min-width: 0; word-break: break-word; }
+  .lf-item .tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px; background: var(--border);
+    color: var(--muted); margin-right: 6px; white-space: nowrap; }
+  .lf-item button { padding: 2px 8px; font-size: 12px; }
+  .lf-days td { font-variant-numeric: tabular-nums; }
+
   /* layout editor */
   #layoutCanvas {
     position: relative; width: 100%; aspect-ratio: 16/9; background: #000;
@@ -440,6 +463,7 @@
   <button class="nav-item" data-view="schedule"><span class="ico">&#128197;</span> Schedule &amp; Airtime</button>
   <button class="nav-item" data-view="homeassistant"><span class="ico">&#127968;</span> Home Assistant</button>
   <button class="nav-item" data-view="weather"><span class="ico">&#127780;</span> Weather &amp; Alerts</button>
+  <button class="nav-item" data-view="facts"><span class="ico">&#127754;</span> Lake Facts &amp; Trivia</button>
   <button class="nav-item" data-view="audio"><span class="ico">&#128266;</span> Audio</button>
   <div class="nav-sep">System</div>
   <button class="nav-item" data-view="diagnostics"><span class="ico">&#129514;</span> Diagnostics<span class="dot"></span></button>
@@ -844,6 +868,112 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
     </div>
   </section>
 
+  <!-- ============ LAKE FACTS ============ -->
+  <section class="view" id="view-facts">
+    <div class="view-head"><h1>Lake Facts &amp; Trivia</h1>
+      <p>Fact-checked facts, legends and quizzes about your lake, written by Google Gemini with Google Search,
+         saved to a library and rotated on a card you can move and resize under Overlay Layout.</p></div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#127754; Setup</h2><span class="spacer"></span>
+        <span class="pill" id="lfPill">&hellip;</span>
+        <span class="pill warn" id="lfDirty" style="display:none">UNSAVED</span>
+        <button id="btnLfSave" class="primary">&#128190; Save</button></div>
+      <div class="panel-body">
+        <div class="sched-master">
+          <label class="sw"><input type="checkbox" id="lfEnabled"><i></i></label>
+          <div><div style="font-weight:700">Show the card on stream</div>
+            <div class="muted">Turning this on or off restarts the encoder once (a few seconds off air).</div></div>
+        </div>
+        <div class="lf-form">
+          <label>Lake name<input type="text" id="lfLake" maxlength="120" placeholder="e.g. Lake of Bays"></label>
+          <label>Where is it<input type="text" id="lfRegion" maxlength="160" placeholder="e.g. Muskoka, Ontario, Canada"></label>
+          <label>Card title <span class="muted">(optional, defaults to the lake name)</span><input type="text" id="lfTitle" maxlength="60"></label>
+          <label>Gemini API key <span class="muted" id="lfKeyState"></span>
+            <span class="lf-inline"><input type="password" id="lfKey" autocomplete="off" placeholder="paste a new key to replace">
+            <button id="btnLfKey">Save key</button></span>
+            <span class="muted">Create one at <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener">aistudio.google.com/api-keys</a>.
+              Billing must be on for Google Search grounding. Stored like your other secrets, never shown again.</span></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#129302; Model &amp; accuracy</h2></div>
+      <div class="panel-body">
+        <div class="lf-form">
+          <label>Model<select id="lfModel"></select></label>
+          <label id="lfCustomWrap" style="display:none">Custom model id
+            <span class="lf-inline"><input type="text" id="lfCustomModel" placeholder="gemini-..." style="flex:2">
+            <input type="number" id="lfCustomIn" step="0.01" min="0" title="$ per 1M input tokens" placeholder="$ in /1M">
+            <input type="number" id="lfCustomOut" step="0.01" min="0" title="$ per 1M output tokens" placeholder="$ out /1M"></span></label>
+          <label class="lf-check"><input type="checkbox" id="lfVerify"> Fact-check every batch with a second search (recommended, roughly doubles the cost)</label>
+          <label>Quizzes <span class="muted">(share of cards)</span>
+            <span class="lf-inline"><input type="range" id="lfQuiz" min="0" max="100" step="5"><b id="lfQuizVal"></b></span></label>
+        </div>
+        <div class="muted" style="margin:12px 0 6px">Topics</div>
+        <div class="lf-cats" id="lfCats"></div>
+        <p class="muted" style="margin:12px 0 0">Every item is written with Google Search switched on and must be confirmed by a
+          second search before it is saved. Legends are always told as legends. Anything without a source is thrown away,
+          and you can delete any item below so it never comes back.</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#128218; Library</h2><span class="spacer"></span>
+        <button id="btnLfGenerate">&#10024; Generate more now</button>
+        <button id="btnLfNext">&#9193; Next card</button>
+        <button id="btnLfClear" class="danger">Clear library</button></div>
+      <div class="panel-body">
+        <div class="tiles" id="lfBankTiles"></div>
+        <div class="lf-form">
+          <label>Library size <span class="muted">(items to build up before it stops asking the AI)</span><input type="number" id="lfLibSize" min="10" max="600"></label>
+          <label>Add new items every <span class="muted">(days, 0 = never)</span><input type="number" id="lfRefresh" min="0" max="365"></label>
+          <label>Items per batch<input type="number" id="lfBatch" min="4" max="40"></label>
+        </div>
+        <p class="muted" id="lfBankNote" style="margin:10px 0 0"></p>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;margin-top:14px">
+          <div><div class="muted" style="margin-bottom:6px">On the card right now</div>
+            <img id="lfNow" class="lf-now" alt=""></div>
+        </div>
+        <details style="margin-top:14px"><summary>Browse the library (<span id="lfItemCount">0</span>)</summary>
+          <div id="lfItems" class="lf-items"></div></details>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#9201; Timing &amp; look</h2></div>
+      <div class="panel-body">
+        <div class="lf-form">
+          <label>Show each fact for <span class="muted">(seconds)</span><input type="number" id="lfShow" min="10" max="900"></label>
+          <label>Quiz: reveal the answer after <span class="muted">(seconds)</span><input type="number" id="lfReveal" min="5" max="300"></label>
+          <label>Quiz: show the answer for <span class="muted">(seconds)</span><input type="number" id="lfAnswer" min="5" max="300"></label>
+          <label>Hide the card between items <span class="muted">(seconds, 0 = always on)</span><input type="number" id="lfHide" min="0" max="3600"></label>
+          <label>Background opacity <span class="lf-inline"><input type="range" id="lfOpacity" min="0" max="100" step="5"><b id="lfOpacityVal"></b></span></label>
+          <label class="lf-check"><input type="checkbox" id="lfSources"> Show the source website on each card</label>
+        </div>
+        <p class="muted" style="margin:10px 0 0">Position and size are set under <a href="#layout">Overlay Layout</a>. The card is drawn
+          at exactly the size of its box, so text stays sharp and re-flows for wide or tall boxes.</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>&#128176; Spending</h2><span class="spacer"></span>
+        <button id="btnLfResetTotal">Reset lifetime counter</button></div>
+      <div class="panel-body">
+        <div class="tiles" id="lfCostTiles"></div>
+        <div class="lf-form">
+          <label>Daily limit <span class="muted">($ per day, 0 = no limit)</span><input type="number" id="lfDaily" min="0" step="0.5"></label>
+          <label>Lifetime limit <span class="muted">($ total, 0 = no limit)</span><input type="number" id="lfTotal" min="0" step="1"></label>
+          <label>Google Search price <span class="muted">($ per 1,000 searches)</span><input type="number" id="lfSearchPrice" min="0" step="0.5"></label>
+          <label class="lf-check"><input type="checkbox" id="lfFreeSearch"> Count Google's free search allowance (turn off if this key is used by other apps)</label>
+        </div>
+        <p class="muted" id="lfPriceNote" style="margin:10px 0"></p>
+        <table class="kv lf-days" id="lfDays"></table>
+      </div>
+    </div>
+  </section>
+
   <!-- ============ AUDIO ============ -->
   <section class="view" id="view-audio">
     <div class="view-head"><h1>Audio</h1><p>Changing the mode restarts the encoder to re-map the audio track.</p></div>
@@ -954,7 +1084,7 @@ function kv(rows) { return rows.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</
 function kvHtml(rows) { return rows.map(([k,v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(""); }
 
 // ---------- navigation ----------
-const VIEWS = ["dashboard","broadcast","layout","sponsors","schedule","homeassistant","weather","audio","diagnostics","logs","settings"];
+const VIEWS = ["dashboard","broadcast","layout","sponsors","schedule","homeassistant","weather","facts","audio","diagnostics","logs","settings"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "dashboard";
   VIEWS.forEach(v => $("view-"+v).classList.toggle("active", v === name));
@@ -976,6 +1106,7 @@ function lazyLoad(name) {
   else if (name === "sponsors") loadAds();
   else if (name === "schedule") loadSchedule();
   else if (name === "weather") loadOverlays();
+  else if (name === "facts") loadFacts();
   else if (name === "logs") loadLog();
   else if (name === "settings") loadConfig();
   else if (name === "layout") loadLayout();
@@ -1460,8 +1591,159 @@ function loadOverlays() {
 }
 $("btnOverlayReload").addEventListener("click", loadOverlays);
 
+// ---------- lake facts & trivia ----------
+let lf = null, lfTimer = null;
+const LF_FIELDS = {   // input id -> [settings key, kind]
+  lfEnabled: ["enabled", "bool"], lfLake: ["lake_name", "str"], lfRegion: ["lake_region", "str"],
+  lfTitle: ["title", "str"], lfModel: ["model", "str"], lfCustomModel: ["custom_model", "str"],
+  lfCustomIn: ["custom_price_in", "num"], lfCustomOut: ["custom_price_out", "num"],
+  lfVerify: ["verify", "bool"], lfQuiz: ["quiz_percent", "num"], lfLibSize: ["library_size", "num"],
+  lfRefresh: ["refresh_days", "num"], lfBatch: ["batch_size", "num"], lfShow: ["show_seconds", "num"],
+  lfReveal: ["quiz_reveal_seconds", "num"], lfAnswer: ["answer_seconds", "num"], lfHide: ["hide_seconds", "num"],
+  lfOpacity: ["opacity", "num"], lfSources: ["show_sources", "bool"], lfDaily: ["daily_limit_usd", "num"],
+  lfTotal: ["total_limit_usd", "num"], lfSearchPrice: ["search_price", "num"], lfFreeSearch: ["free_searches", "bool"],
+};
+const usd = (v, d) => !v ? "no limit" : "$" + Number(v).toFixed(d == null ? 2 : d);
+const fmtN = (n) => Number(n || 0).toLocaleString();
+function lfTile(lbl, val, sub) {
+  return `<div class="tile"><div class="lbl">${esc(lbl)}</div><div class="val">${val}</div>` +
+         (sub ? `<div class="muted">${sub}</div>` : "") + `</div>`;
+}
+async function loadFacts(quiet) {
+  try { lf = await api("/api/facts"); renderFacts(!quiet); }
+  catch (e) { toast("Lake Facts: " + e.message, true); }
+  clearInterval(lfTimer);
+  lfTimer = setInterval(() => { if ($("view-facts").classList.contains("active")) loadFacts(true); }, 10000);
+}
+function renderFacts(fillForm) {
+  const s = lf.settings, st = lf.status || {}, u = lf.usage, b = lf.bank;
+  if (fillForm && !$("lfDirty").offsetParent) {
+    $("lfModel").innerHTML = lf.models.map(m =>
+      `<option value="${esc(m.id)}">${esc(m.label)} - $${m.in}/$${m.out} per 1M</option>`).join("") +
+      `<option value="custom">Custom model…</option>`;
+    $("lfCats").innerHTML = Object.entries(lf.categories).map(([k, l]) =>
+      `<label><input type="checkbox" data-cat="${esc(k)}" ${s.categories.includes(k) ? "checked" : ""}> ${esc(l)}</label>`).join("");
+    for (const [id, [key, kind]] of Object.entries(LF_FIELDS)) {
+      const el = $(id);
+      if (kind === "bool") el.checked = !!s[key]; else el.value = s[key];
+    }
+    lfSyncLabels();
+  }
+  $("lfKeyState").textContent = lf.key_set ? "✓ key saved" : "- no key yet";
+  $("lfKeyState").style.color = lf.key_set ? "var(--green)" : "var(--orange)";
+  let pill = "OFF", cls = "pill";
+  if (st.generating) { pill = "GENERATING…"; cls = "pill warn"; }
+  else if (s.enabled && st.state === "showing") { pill = "ON AIR"; cls = "pill live"; }
+  else if (s.enabled) { pill = "WAITING"; cls = "pill warn"; }
+  $("lfPill").textContent = pill; $("lfPill").className = cls;
+
+  const lastBatch = (b.last_batches || [])[0];
+  $("lfBankTiles").innerHTML =
+    lfTile("Items in library", fmtN(b.count), `${fmtN(b.count - b.quizzes)} facts, ${fmtN(b.quizzes)} quizzes`) +
+    lfTile("Not shown yet", fmtN(b.fresh)) +
+    lfTile("Last batch", lastBatch ? new Date(lastBatch.at * 1000).toLocaleDateString() : "never",
+           lastBatch ? `${lastBatch.kept} kept of ${lastBatch.proposed}, $${Number(lastBatch.cost).toFixed(4)}` : "");
+  const notes = [];
+  if (st.generating) notes.push("Generating a batch now (a minute or two)…");
+  if (st.last_batch) notes.push(esc(st.last_batch));
+  if (st.last_error) notes.push(`<span style="color:var(--orange)">${esc(st.last_error)}</span>`);
+  if (st.note && !st.current) notes.push(esc(st.note));
+  $("lfBankNote").innerHTML = notes.join("<br>");
+  $("lfNow").src = "/api/overlay/facts?t=" + Date.now();
+  $("lfItemCount").textContent = b.count;
+  $("lfItems").innerHTML = b.items.map(it => {
+    const body = it.kind === "quiz"
+      ? `${esc(it.question)} <b>${esc(it.choices[it.answer])}</b> <span class="muted">${esc(it.explanation || "")}</span>`
+      : (it.headline ? `<b>${esc(it.headline)}.</b> ` : "") + esc(it.text);
+    return `<div class="lf-item"><div class="t"><span class="tag">${esc(it.kind === "quiz" ? "QUIZ" : (lf.categories[it.category] || it.category))}</span>${body}
+      <div class="muted">${esc(it.source || "")}${it.source ? " · " : ""}${esc(it.verified || "")} · shown ${it.shows || 0}×</div></div>
+      <button class="danger" data-del="${esc(it.id)}" title="Delete - it will never come back">&#10005;</button></div>`;
+  }).join("") || `<div class="muted">Empty - it fills once the lake name and API key are set.</div>`;
+
+  const t = u.today, tot = u.total;
+  $("lfCostTiles").innerHTML =
+    lfTile("Today", "$" + Number(t.cost).toFixed(4), `limit ${usd(s.daily_limit_usd)} · ${fmtN(t.calls)} calls`) +
+    lfTile("This month", "$" + Number(u.month.cost).toFixed(4), `${fmtN(u.month.search_queries)} searches`) +
+    lfTile("Lifetime", "$" + Number(tot.cost).toFixed(4), `since ${esc(u.since)} · limit ${usd(s.total_limit_usd)}`) +
+    lfTile("Tokens (lifetime)", fmtN(tot.input + tot.output + tot.thinking),
+           `${fmtN(tot.input)} in · ${fmtN(tot.output)} out · ${fmtN(tot.thinking)} thinking`);
+  const p = lf.pricing;
+  $("lfPriceNote").innerHTML = `Priced at $${p.in} per 1M input tokens and $${p.out} per 1M output (thinking counts as output), ` +
+    `plus $${p.search} per 1,000 ${p.search_unit === "query" ? "searches" : "grounded requests"}` +
+    (p.free_search[0] ? ` after the first ${fmtN(p.free_search[0])} each ${p.free_search[1]} (free from Google)` : "") +
+    `. One batch costs up to about <b>$${Number(lf.batch_estimate).toFixed(3)}</b>. These are estimates from the token counts Google ` +
+    `returns; your Google Cloud billing page is the final word. When a limit is reached, no more calls are made and the card keeps rotating what it already has.`;
+  $("lfDays").innerHTML = `<tr><td><b>Day</b></td><td><b>Calls · tokens in / out / thinking · searches · cost</b></td></tr>` +
+    (u.days.map(d => `<tr><td>${esc(d.day)}</td><td>${fmtN(d.calls)} · ${fmtN(d.input)} / ${fmtN(d.output)} / ${fmtN(d.thinking)} · ` +
+      `${fmtN(d.search_queries)} · $${Number(d.cost).toFixed(4)}</td></tr>`).join("") ||
+     `<tr><td colspan="2" class="muted">No calls yet</td></tr>`);
+}
+function lfSyncLabels() {
+  $("lfQuizVal").textContent = $("lfQuiz").value + "%";
+  $("lfOpacityVal").textContent = $("lfOpacity").value + "%";
+  $("lfCustomWrap").style.display = $("lfModel").value === "custom" ? "" : "none";
+}
+function lfCollect() {
+  const out = {};
+  for (const [id, [key, kind]] of Object.entries(LF_FIELDS)) {
+    const el = $(id);
+    out[key] = kind === "bool" ? el.checked : kind === "num" ? Number(el.value) : el.value.trim();
+  }
+  out.categories = [...$("lfCats").querySelectorAll("input:checked")].map(i => i.dataset.cat);
+  return out;
+}
+$("view-facts").addEventListener("input", (ev) => {
+  if (ev.target.id === "lfKey") return;
+  $("lfDirty").style.display = ""; lfSyncLabels();
+});
+$("view-facts").addEventListener("change", (ev) => { if (ev.target.id !== "lfKey") $("lfDirty").style.display = ""; });
+$("btnLfSave").addEventListener("click", async () => {
+  const body = lfCollect();
+  let apply = false;
+  if (lf && body.enabled !== lf.settings.enabled) {
+    apply = confirm((body.enabled ? "Add the card to the stream" : "Remove the card from the stream") +
+      " now?\nThe encoder restarts (a few seconds off air). Cancel saves without restarting.");
+  }
+  try {
+    const r = await api("/api/facts/settings" + (apply ? "?apply=true" : ""), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("lfDirty").style.display = "none"; lf = r; renderFacts(true); toast(r.message);
+    loaded.layout = false;    // the layout editor picks up the on/off change
+  } catch (e) { toast("Save failed: " + e.message, true); }
+});
+$("btnLfKey").addEventListener("click", async () => {
+  const v = $("lfKey").value.trim();
+  if (!v) { toast("Paste the key first", true); return; }
+  try {
+    const r = await api("/api/secrets", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "gemini_api_key", value: v }) });
+    $("lfKey").value = ""; toast(r.message); loadFacts(true);
+  } catch (e) { toast("Key not saved: " + e.message, true); }
+});
+async function lfPost(path, okMsg) {
+  try { const r = await api(path, { method: "POST" }); toast(r.message || okMsg); setTimeout(() => loadFacts(true), 800); }
+  catch (e) { toast(e.message, true); }
+}
+$("btnLfGenerate").addEventListener("click", () => lfPost("/api/facts/generate"));
+$("btnLfNext").addEventListener("click", () => lfPost("/api/facts/next"));
+$("btnLfClear").addEventListener("click", () => {
+  if (confirm("Delete every saved fact and quiz? A new library is built (this costs a little).")) lfPost("/api/facts/clear");
+});
+$("btnLfResetTotal").addEventListener("click", () => {
+  if (confirm("Reset the lifetime spend counter to $0? The lifetime limit starts counting again.")) lfPost("/api/facts/reset-total");
+});
+$("lfItems").addEventListener("click", (ev) => {
+  const id = ev.target.dataset && ev.target.dataset.del;
+  if (id && confirm("Delete this item? It won't be generated again.")) lfPost("/api/facts/delete?id=" + encodeURIComponent(id));
+});
+
 // ---------- overlay layout editor ----------
 const OVERLAY_SRC = { tl: "/api/overlay/tl", tr: "/api/overlay/tr", weather: "/api/overlay/weather" };
+// The facts card is drawn at the box's exact size, so show a sample at that size
+function overlaySrc(slot, b) {
+  if (slot === "facts") return `/api/facts/sample?w=${Math.round(b.w)}&h=${Math.round(b.h)}&t=${Date.now()}`;
+  return `${OVERLAY_SRC[slot]}?t=${Date.now()}`;
+}
 let layout = null, canvasW = 2560, canvasH = 1440, layoutLabels = {}, selectedSlot = null;
 
 async function loadLayout() {
@@ -1500,7 +1782,7 @@ function renderMobileBoxes() {
     m.className = "mbox" + (b.enabled ? "" : " disabled");
     m.dataset.slot = slot;
     placeBox(m, b);
-    m.innerHTML = `<img src="${OVERLAY_SRC[slot]}?t=${Date.now()}" onerror="this.style.display='none'">`;
+    m.innerHTML = `<img src="${overlaySrc(slot, b)}" onerror="this.style.display='none'">`;
     inner.appendChild(m);
   }
 }
@@ -1518,7 +1800,7 @@ function renderLayout() {
     box.style.width = (b.w/canvasW*100)+"%"; box.style.height = (b.h/canvasH*100)+"%";
     box.dataset.slot = slot;
     box.innerHTML = `<span class="tag">${esc(layoutLabels[slot] || slot)}</span>` +
-      `<img src="${OVERLAY_SRC[slot]}?t=${Date.now()}" onerror="this.style.display='none'"><span class="grip"></span>`;
+      `<img src="${overlaySrc(slot, b)}" onerror="this.style.display='none'"><span class="grip"></span>`;
     canvas.appendChild(box);
   }
   renderLayoutRows();
@@ -1585,6 +1867,10 @@ function clampSlot(slot) {
     if (!mode) return;
     mode = null;
     try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+    if (slot === "facts") {   // re-flow the sample card for the new size
+      const img = canvas.querySelector('.lbox[data-slot="facts"] img');
+      if (img) { img.style.display = ""; img.src = overlaySrc("facts", layout.facts); }
+    }
     renderLayoutRows();
   };
   canvas.addEventListener("pointerup", endDrag);

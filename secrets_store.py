@@ -53,6 +53,7 @@ SPEC = [
     ("mqtt_pass", "MQTT_PASS", "MQTT password", "password", "container"),
     ("audio_api_key", "AUDIO_API_KEY", "Audio API key", "token", "container"),
     ("discord_webhook_url", "DISCORD_WEBHOOK_URL", "Discord webhook URL", "url", "container"),
+    ("gemini_api_key", "GEMINI_API_KEY", "Google Gemini API key (Lake Facts)", "key", "immediate"),
 ]
 NAMES = [s[0] for s in SPEC]
 BY_NAME = {s[0]: s for s in SPEC}
