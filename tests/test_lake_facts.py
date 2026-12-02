@@ -294,6 +294,19 @@ class LakeFactsTest(unittest.TestCase):
         r = self.L.test_key(self.settings, caller=self.caller(gemini_reply([{"headline": "x"}])))
         self.assertTrue(r["ok"], r)
 
+    def test_quiz_countdown_is_drawn_bottom_right(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        plain = self.L.render_card(QUIZ, 1100, 420, self.settings)
+        timed = self.L.render_card(QUIZ, 1100, 420, self.settings, countdown=(12, 20))
+        self.assertNotEqual(plain.tobytes(), timed.tobytes())
+        self.assertEqual(plain.crop((0, 0, 900, 420)).tobytes(), timed.crop((0, 0, 900, 420)).tobytes())
+        # never on the answer or on a fact
+        self.assertEqual(self.L.render_card(QUIZ, 1100, 420, self.settings, "answer").tobytes(),
+                         self.L.render_card(QUIZ, 1100, 420, self.settings, "answer", countdown=(3, 20)).tobytes())
+
     def test_settings_are_clamped(self):
         s = self.L.sanitize_settings({"model": "evil/../model", "daily_limit_usd": -5,
                                       "categories": ["nope"], "show_seconds": 1})

@@ -1181,8 +1181,10 @@ def fit_blocks(draw, blocks, width, height, max_scale):
     return best or []
 
 
-def render_card(item, width, height, settings, stage="show"):
-    """RGBA card at exactly width x height. stage: show | answer."""
+def render_card(item, width, height, settings, stage="show", countdown=None):
+    """RGBA card at exactly width x height. stage: show | answer.
+    countdown: (seconds_left, total_seconds) draws a timer ring in the
+    bottom-right corner of a quiz question."""
     from PIL import Image, ImageDraw
     width, height = max(64, int(width)), max(48, int(height))
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -1257,12 +1259,30 @@ def render_card(item, width, height, settings, stage="show"):
                 draw.text((inner_x, y), ln, font=font, fill=color + (255,))
             y += line_h
         y += gap
+    content_bottom = y
+    timed = bool(countdown and is_quiz and stage != "answer" and footer_h)
+    x1, y1 = width - pad, height - int(pad * 0.6)
+    # timer ring: as big as the free space under the choices allows
+    d = int(max(18, footer_h * 1.3, min(short * 0.24, y1 - content_bottom)))
     if footer:
         fy = height - pad - footer_h + int(footer_h * 0.2)
         text = footer
-        while _text_w(draw, text, ffont) > inner_w and len(text) > 4:
+        room = inner_w - (d + pad // 2 if timed else 0)
+        while _text_w(draw, text, ffont) > room and len(text) > 4:
             text = text[:-2] + "…" if not text.endswith("…") else text[:-2] + "…"
         draw.text((inner_x, fy), text, font=ffont, fill=muted + (255,))
+    if timed:
+        left, total = max(0, int(countdown[0])), max(1, int(countdown[1]))
+        box = [x1 - d, y1 - d, x1, y1]
+        ring = max(2, d // 9)
+        urgent = left <= 5
+        color = (255, 110, 90) if urgent else accent
+        draw.ellipse(box, outline=(255, 255, 255, 60), width=ring)
+        if left:
+            draw.arc(box, start=-90, end=-90 + 360 * min(1.0, left / total), fill=color + (255,), width=ring)
+        label = str(left)
+        nfont = _font(max(8, int(d * (0.5 if len(label) < 3 else 0.36))), True)
+        draw.text((x1 - d / 2, y1 - d / 2), label, font=nfont, fill=(255, 255, 255, 255), anchor="mm")
     return img
 
 
@@ -1304,9 +1324,9 @@ def box_size():
 
 
 def write_playlist():
-    # Re-read every 3s so a quiz answer shows up close to on time
+    # Re-read every second so the quiz countdown ticks on stream
     with open(PLAYLIST + ".tmp", "w") as f:
-        f.write(f"file '{OUTPUT_PNG}'\nduration 3\nfile '{OUTPUT_PNG}'\n")
+        f.write(f"file '{OUTPUT_PNG}'\nduration 1\nfile '{OUTPUT_PNG}'\n")
     os.replace(PLAYLIST + ".tmp", PLAYLIST)
 
 
@@ -1363,7 +1383,7 @@ class Daemon:
         end = time.time() + seconds
         start_stamp = self._stamp()
         while time.time() < end:
-            time.sleep(1)
+            time.sleep(min(1, max(0.05, end - time.time())))
             if os.path.exists(NEXT_FLAG):
                 try:
                     os.unlink(NEXT_FLAG)
@@ -1432,8 +1452,18 @@ class Daemon:
         if item["kind"] == "quiz":
             chat_id = self.chat_ready(settings)
             shown_at = time.time()
-            self.show(render_card(item, w, h, dict(settings, _chat_live=bool(chat_id)), "show"))
-            interrupted = self.wait(settings["quiz_reveal_seconds"])
+            # Countdown ring: follows the "reveal the answer after" setting and
+            # is redrawn every second until the answer shows.
+            total = settings["quiz_reveal_seconds"]
+            qsettings = dict(settings, _chat_live=bool(chat_id))
+            deadline = shown_at + total
+            while not interrupted:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                self.show(render_card(item, w, h, qsettings, "show",
+                                      countdown=(int(left + 0.999), total)))
+                interrupted = self.wait(min(1, left))
             if not interrupted:
                 self.show(render_card(item, w, h, settings, "answer"))
                 remaining = settings["answer_seconds"]
