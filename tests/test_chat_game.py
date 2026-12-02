@@ -195,6 +195,29 @@ class ChatGameTest(unittest.TestCase):
         off = dict(self.settings, chat_enabled=False)
         self.assertIsNone(self.G.ready(off, now=T0, yt_module=YT(live))[0])
 
+    def test_stream_delay_auto_and_manual(self):
+        class YT:
+            def __init__(self, latency):
+                self.latency = latency
+
+            def snapshot(self, max_age=None):
+                return {"broadcast": {"latency": self.latency}}
+        self.assertEqual(self.G.stream_delay(self.settings, YT("normal"))[0], 30)
+        self.assertEqual(self.G.stream_delay(self.settings, YT("ultraLow"))[0], 7)
+        self.assertEqual(self.G.stream_delay(self.settings, YT(None))[0], 30)
+        manual = dict(self.settings, chat_delay_auto=False, chat_delay_seconds=22)
+        self.assertEqual(self.G.stream_delay(manual, YT("low")), (22, "manual"))
+
+    def test_early_answers_to_the_next_quiz_survive_a_late_read(self):
+        # round 1 is read at T0+70, by which time an answer to quiz 2 (shown
+        # at T0+50) is already in the chat; it must count for quiz 2 only
+        yt = FakeYT([msg("u1", "Ann", "A", T0 + 5), msg("u2", "Bob", "A", T0 + 65)])
+        r1 = self.G.play_round(QUIZ, "chat1", T0, T0 + 60, self.settings, yt=yt, now=T0 + 70)
+        yt.items = []
+        r2 = self.G.play_round(QUIZ, "chat1", T0 + 50, T0 + 110, self.settings, yt=yt, now=T0 + 120)
+        self.assertEqual((r1["answers"], r2["answers"]), (1, 1))
+        self.assertEqual(self.G.load_players()["players"]["u2"]["correct"], 1)
+
     def test_leaderboard_card_renders_at_the_box_size(self):
         try:
             import PIL  # noqa: F401

@@ -956,7 +956,8 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
         <div class="lf-form">
           <label class="lf-check"><input type="checkbox" id="lfChatReplies"> Post the result in chat after each quiz (winners and streak shout-outs)</label>
           <label class="lf-check"><input type="checkbox" id="lfChatJabs"> Include the odd friendly jab at a losing streak</label>
-          <label>Stream delay <span class="muted">(seconds viewers are behind; answers keep counting this long after the reveal)</span><input type="number" id="lfChatDelay" min="0" max="120"></label>
+          <label class="lf-check"><input type="checkbox" id="lfChatDelayAuto"> Work out the stream delay automatically from the broadcast's latency setting <b id="lfDelayNow" style="margin-left:6px"></b></label>
+          <label>Stream delay, manual <span class="muted">(seconds viewers are behind the camera; used when automatic is off)</span><input type="number" id="lfChatDelay" min="0" max="120"></label>
           <label>YouTube quota budget <span class="muted">(units per day for the game, of YouTube's 10,000)</span><input type="number" id="lfChatQuota" min="0" max="10000" step="100"></label>
           <label>Leaderboard title <span class="muted">(blank = "<span id="lfBoardDefault"></span>")</span><input type="text" id="lfBoardTitle" maxlength="50"></label>
           <label>Show the leaderboard every <span class="muted">(cards, 0 = never)</span><input type="number" id="lfBoardEvery" min="0" max="100"></label>
@@ -1631,7 +1632,7 @@ const LF_FIELDS = {   // input id -> [settings key, kind]
   lfReveal: ["quiz_reveal_seconds", "num"], lfAnswer: ["answer_seconds", "num"], lfHide: ["hide_seconds", "num"],
   lfOpacity: ["opacity", "num"], lfSources: ["show_sources", "bool"], lfDaily: ["daily_limit_usd", "num"],
   lfChatEnabled: ["chat_enabled", "bool"], lfChatReplies: ["chat_replies", "bool"], lfChatJabs: ["chat_jabs", "bool"],
-  lfChatDelay: ["chat_delay_seconds", "num"], lfChatQuota: ["chat_quota_daily", "num"],
+  lfChatDelay: ["chat_delay_seconds", "num"], lfChatDelayAuto: ["chat_delay_auto", "bool"], lfChatQuota: ["chat_quota_daily", "num"],
   lfBoardTitle: ["leaderboard_title", "str"], lfBoardEvery: ["leaderboard_every", "num"], lfBoardSize: ["leaderboard_size", "num"],
   lfTotal: ["total_limit_usd", "num"], lfSearchPrice: ["search_price", "num"], lfFreeSearch: ["free_searches", "bool"],
 };
@@ -1711,6 +1712,7 @@ function renderFacts(fillForm) {
   $("lfChatPill").textContent = cp; $("lfChatPill").className = cc;
   $("lfBoardDefault").textContent = (s.title || s.lake_name || "Lake") + " Trivia Legends";
   const cn = [];
+  if (c.delay) $("lfDelayNow").textContent = `Using ${c.delay.seconds}s (${c.delay.source})`;
   if (s.chat_enabled && !c.connected && c.reason) cn.push(`<span style="color:var(--orange)">Not playing right now: ${esc(c.reason)}.</span>`);
   if (st.chat_note && c.connected) cn.push(`<span style="color:var(--orange)">Last quiz skipped the chat: ${esc(st.chat_note)}.</span>`);
   cn.push(`YouTube quota used by the game today: <b>${fmtN(c.quota_used)}</b> of ${fmtN(c.quota_budget)} units (reading chat costs 5 per quiz, posting a result 50; nothing is spent while nobody is watching or nobody answers).`);

@@ -153,7 +153,8 @@ DEFAULTS = {
     "chat_enabled": False,
     "chat_replies": True,
     "chat_jabs": True,
-    "chat_delay_seconds": 15,
+    "chat_delay_auto": True,
+    "chat_delay_seconds": 30,
     "chat_quota_daily": 3000,
     "leaderboard_title": "",
     "leaderboard_every": 8,
@@ -295,6 +296,7 @@ def sanitize_settings(raw):
     s["chat_enabled"] = bool(raw.get("chat_enabled", d["chat_enabled"]))
     s["chat_replies"] = bool(raw.get("chat_replies", d["chat_replies"]))
     s["chat_jabs"] = bool(raw.get("chat_jabs", d["chat_jabs"]))
+    s["chat_delay_auto"] = bool(raw.get("chat_delay_auto", d["chat_delay_auto"]))
     s["chat_delay_seconds"] = _num(raw.get("chat_delay_seconds"), d["chat_delay_seconds"], 0, 120, int)
     s["chat_quota_daily"] = _num(raw.get("chat_quota_daily"), d["chat_quota_daily"], 0, 10000, int)
     s["leaderboard_title"] = _clean_text(raw.get("leaderboard_title", ""), 50)
@@ -1466,17 +1468,9 @@ class Daemon:
                 interrupted = self.wait(min(1, left))
             if not interrupted:
                 self.show(render_card(item, w, h, settings, "answer"))
-                remaining = settings["answer_seconds"]
                 if chat_id:
-                    # Viewers see the stream late, so answers keep counting for
-                    # the stream delay after the reveal here.
-                    delay = settings["chat_delay_seconds"]
-                    interrupted = self.wait(delay) if delay else False
-                    remaining = max(5, remaining - delay)
-                    if not interrupted:
-                        self.play_chat_round(item, chat_id, shown_at, settings)
-                if not interrupted:
-                    interrupted = self.wait(remaining)
+                    self.schedule_chat_round(item, chat_id, shown_at, settings)
+                interrupted = self.wait(settings["answer_seconds"])
         else:
             self.show(render_card(item, w, h, settings, "show"))
             interrupted = self.wait(settings["show_seconds"])
@@ -1495,10 +1489,26 @@ class Daemon:
             set_status(chat_note=f"chat game: {e}")
             return None
 
-    def play_chat_round(self, item, chat_id, shown_at, settings):
+    def schedule_chat_round(self, item, chat_id, shown_at, settings):
+        """Viewers see every frame a stream delay late. Their answers count
+        until the answer card reaches THEM, and the result is posted just
+        after that - never before the answer is on their screen. Runs on a
+        timer so the cards keep rotating meanwhile."""
         try:
             import chat_game
-            r = chat_game.play_round(item, chat_id, shown_at, time.time(), settings)
+            delay, _ = chat_game.stream_delay(settings)
+        except Exception:
+            delay = settings["chat_delay_seconds"]
+        closed_at = time.time() + delay
+        timer = threading.Timer(delay + 2, self.play_chat_round,
+                                args=(item, chat_id, shown_at, closed_at, settings))
+        timer.daemon = True
+        timer.start()
+
+    def play_chat_round(self, item, chat_id, shown_at, closed_at, settings):
+        try:
+            import chat_game
+            r = chat_game.play_round(item, chat_id, shown_at, closed_at, settings)
             if r["answers"] or r["error"]:
                 log(f"Chat round: {r['answers']} answers, {r['correct']} correct"
                     + (", posted" if r["posted"] else "") + (f" ({r['error']})" if r["error"] else ""))

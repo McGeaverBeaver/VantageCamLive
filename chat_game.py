@@ -32,6 +32,7 @@ import re
 import time
 import random
 import datetime
+import threading
 
 import lake_facts as L
 
@@ -406,14 +407,69 @@ def fetch_messages(chat_id, yt, now=None):
     return result.get("items") or []
 
 
+# Auto stream delay, by the broadcast's latency setting on YouTube: how far
+# behind the encoder a typical viewer is (YouTube's buffer plus our own relay).
+AUTO_DELAY = {"normal": 30, "low": 14, "ultraLow": 7}
+POST_MARGIN = 2      # post the result this long after the answer reaches viewers
+KEEP_MESSAGES = 900  # seconds of chat kept in memory between rounds
+
+
+def stream_delay(settings, yt_module=None):
+    """(seconds, source) - how long after the encoder viewers see a frame."""
+    if not settings.get("chat_delay_auto", True):
+        return settings["chat_delay_seconds"], "manual"
+    try:
+        snap = (yt_module or _youtube()).snapshot(max_age=SNAPSHOT_MAX_AGE)
+        latency = ((snap.get("broadcast") or {}).get("latency")) or ""
+    except Exception:
+        latency = ""
+    if latency in AUTO_DELAY:
+        return AUTO_DELAY[latency], f"auto: YouTube latency is set to {latency}"
+    return AUTO_DELAY["normal"], "auto: latency setting unknown, assuming normal"
+
+
+_round_lock = threading.Lock()
+_recent = []            # chat messages from the last KEEP_MESSAGES seconds
+_seen_ids = set()
+_last_closed = [0.0]    # end of the previous round's answer window
+
+
+def _remember(messages, now):
+    """Rounds are scored a stream delay after their card, so the read for one
+    quiz can already hold early answers to the next: keep recent chat."""
+    for m in messages:
+        mid = (m or {}).get("id")
+        if mid:
+            if mid in _seen_ids:
+                continue
+            _seen_ids.add(mid)
+        _recent.append(m)
+    cutoff = now - KEEP_MESSAGES
+    keep = [m for m in _recent
+            if (parse_time(((m or {}).get("snippet") or {}).get("publishedAt")) or 0) >= cutoff]
+    _recent[:] = keep
+    if len(_seen_ids) > 20000:
+        _seen_ids.clear()
+        _seen_ids.update(m.get("id") for m in keep if m.get("id"))
+
+
 def play_round(item, chat_id, shown_at, closed_at, settings, yt=None, now=None, rng=random):
-    """Read the chat, score, post. Never raises; returns the round record."""
+    """Read the chat, score, post. Never raises; returns the round record.
+    Call it when the answer has reached viewers (reveal + stream delay)."""
+    with _round_lock:
+        return _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng)
+
+
+def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
     record = {"at": int(now if now is not None else time.time()), "question": item["question"],
               "answers": 0, "correct": 0, "posted": False, "message": "", "error": ""}
     try:
         yt = yt or _youtube().client()
-        messages = fetch_messages(chat_id, yt, now)
-        answers = collect_answers(messages, item["choices"], shown_at, closed_at)
+        _remember(fetch_messages(chat_id, yt, now), closed_at)
+        # never count one message for two quizzes
+        start = max(shown_at, _last_closed[0])
+        _last_closed[0] = closed_at
+        answers = collect_answers(_recent, item["choices"], start, closed_at)
         summary = score_round(answers, item["answer"], now)
         record.update(answers=summary["answers"], correct=len(summary["winners"]))
         if settings.get("chat_replies", True):
@@ -510,6 +566,14 @@ def render_leaderboard(rows, width, height, settings):
 #  WebUI view
 # ==============================================================================
 
+def _safe_delay(settings):
+    try:
+        seconds, source = stream_delay(settings)
+        return {"seconds": seconds, "source": source}
+    except Exception:
+        return {"seconds": settings["chat_delay_seconds"], "source": "manual"}
+
+
 def view(settings):
     state = load_state()
     data = load_players()
@@ -523,6 +587,7 @@ def view(settings):
     return {
         "connected": bool(chat_id), "reason": reason, "viewers": viewers,
         "quota_used": quota_used(state), "quota_budget": settings["chat_quota_daily"],
+        "delay": _safe_delay(settings),
         "last_round": state.get("last_round"),
         "title": board_title(settings),
         "rounds": data["rounds"], "since": data["since"],
