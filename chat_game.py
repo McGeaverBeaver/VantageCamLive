@@ -497,7 +497,7 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
 
 def board_title(settings):
     lake = settings.get("title") or settings.get("lake_name") or "Lake"
-    return settings.get("leaderboard_title") or f"{lake} Trivia Legends"
+    return settings.get("leaderboard_title") or f"{lake} Trivia Leaderboard"
 
 
 def render_leaderboard(rows, width, height, settings):
@@ -518,18 +518,20 @@ def render_leaderboard(rows, width, height, settings):
     x0 = bar * 2 + pad
     inner_w = width - x0 - pad
     title = board_title(settings).upper()
-    footer = "Answer A, B, C or D in chat to play"
+    longest = max((p["name"] for p in rows), key=len, default="")
     rows = rows[:max(1, settings.get("leaderboard_size", 5))]
 
     def layout(size):
         tfont = L._font(max(8, int(size * 0.7)), True)
         rfont = L._font(size, True)
-        ffont = L._font(max(8, int(size * 0.55)), False)
-        th, rh, fh = int(size * 0.7 * 1.5), int(size * 1.3), int(size * 0.55 * 1.5)
-        total = th + rh * len(rows) + fh
-        fits = (total <= height - pad * 2 and draw.textlength(title, font=tfont) <= inner_w
-                and draw.textlength(footer, font=ffont) <= inner_w)
-        return fits, tfont, rfont, ffont, th, rh, fh
+        th, rh = int(size * 0.7 * 1.5), int(size * 1.3)
+        total = th + rh * len(rows)
+        # names shrink the text rather than being cut off, down to a floor
+        name_room = inner_w - draw.textlength("0. 0,000 pts", font=rfont) - size
+        names_fit = size <= short * 0.07 or draw.textlength(longest, font=rfont) <= name_room
+        fits = (total <= height - pad * 2 and names_fit
+                and draw.textlength(title, font=tfont) <= inner_w)
+        return fits, tfont, rfont, th, rh
 
     lo, hi, best = 6, max(7, int(short * 0.16) + 4), None
     while lo <= hi:
@@ -539,7 +541,7 @@ def render_leaderboard(rows, width, height, settings):
             best, lo = got, mid + 1
         else:
             hi = mid - 1
-    _, tfont, rfont, ffont, th, rh, fh = best or layout(6)
+    _, tfont, rfont, th, rh = best or layout(6)
     y = pad
     draw.text((x0, y), title, font=tfont, fill=gold + (255,))
     y += th
@@ -558,7 +560,6 @@ def render_leaderboard(rows, width, height, settings):
         draw.text((x0 + rw, y), name, font=rfont, fill=(255, 255, 255, 255))
         draw.text((x0 + inner_w - pw, y), pts, font=rfont, fill=color + (255,))
         y += rh
-    draw.text((x0, height - pad - fh + int(fh * 0.2)), footer, font=ffont, fill=(160, 172, 188, 255))
     return img
 
 
