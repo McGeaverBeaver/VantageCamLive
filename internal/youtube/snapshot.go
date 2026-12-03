@@ -61,6 +61,11 @@ type Service struct {
 	// MaxAge is how long a snapshot is served from the file
 	// (YOUTUBE_POLL_SECONDS, 45 s).
 	MaxAge time.Duration
+	// HealthyMaxAge replaces MaxAge while the broadcast is live with a
+	// healthy ingest (YOUTUBE_POLL_HEALTHY_SECONDS, 120 s): each poll costs
+	// 3-4 units, and polling a healthy stream every 45 s would use most of
+	// the daily allowance on its own.
+	HealthyMaxAge time.Duration
 	// StreamKey returns the configured key (to find our ingest).
 	StreamKey func() string
 	// VerticalKey returns the vertical stream's key while the vertical
@@ -85,6 +90,21 @@ type syncTry struct {
 // SyncRetry is how long a failed vertical visibility change is left before
 // it is tried again (each attempt costs 50 quota units).
 const SyncRetry = 10 * time.Minute
+
+// HealthyPollFromEnv reads YOUTUBE_POLL_HEALTHY_SECONDS (default 120).
+func HealthyPollFromEnv() time.Duration {
+	if v, err := strconv.ParseFloat(os.Getenv("YOUTUBE_POLL_HEALTHY_SECONDS"), 64); err == nil && v >= 0 {
+		return time.Duration(v * float64(time.Second))
+	}
+	return 120 * time.Second
+}
+
+// Healthy reports a snapshot of a live broadcast with a good ingest:
+// nothing to watch closely.
+func (s Snapshot) Healthy() bool {
+	return s.Available && s.Broadcast != nil && s.Broadcast.State == "active" &&
+		s.Broadcast.Lifecycle == "live" && s.Ingest != nil && (s.Ingest.Health == "good" || s.Ingest.Health == "ok")
+}
 
 // PollSecondsFromEnv reads YOUTUBE_POLL_SECONDS (default 45).
 func PollSecondsFromEnv() time.Duration {
@@ -167,13 +187,17 @@ func (s *Service) Invalidate() {
 // negative maxAge means s.MaxAge; zero forces a fresh poll). It never fails:
 // Available is false and Note says why when YouTube could not be asked.
 func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
-	if maxAge < 0 {
-		maxAge = s.MaxAge
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Client.now()
-	if cached := s.read(); cached != nil && maxAge > 0 && now.Sub(cached.Time()) < maxAge {
+	cached := s.read()
+	if maxAge < 0 {
+		maxAge = s.MaxAge
+		if cached != nil && cached.Healthy() {
+			maxAge = max(s.MaxAge, s.HealthyMaxAge)
+		}
+	}
+	if cached != nil && maxAge > 0 && now.Sub(cached.Time()) < maxAge {
 		return *cached
 	}
 	snap := Snapshot{At: float64(now.UnixNano()) / 1e9, Configured: s.Client.Configured()}
@@ -200,14 +224,27 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 		s.write(snap)
 		return snap
 	}
-	if b != nil && b.State == "active" {
-		if v, err := s.Client.Viewers(ctx, b.ID); err == nil {
-			b.Viewers = v
+	// Viewer counts of every broadcast on air in one videos call (1 unit)
+	var ids []string
+	for _, x := range []*Broadcast{b, vert} {
+		if x != nil && x.State == "active" {
+			ids = append(ids, x.ID)
 		}
 	}
-	if vert != nil && vert.State == "active" {
-		if v, err := s.Client.Viewers(ctx, vert.ID); err == nil {
-			vert.Viewers = v
+	if len(live) > 1 {
+		for _, lb := range live {
+			ids = append(ids, lb.ID)
+		}
+	}
+	counts := map[string]*int{}
+	if len(ids) > 0 {
+		if c, err := s.Client.ViewersMany(ctx, ids); err == nil {
+			counts = c
+		}
+	}
+	for _, x := range []*Broadcast{b, vert} {
+		if x != nil {
+			x.Viewers = counts[x.ID]
 		}
 	}
 	snap.Broadcast = b
@@ -218,10 +255,8 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 			lb = *b
 		case vert != nil && lb.ID == vert.ID:
 			lb = *vert
-		case len(live) > 1:
-			if v, err := s.Client.Viewers(ctx, lb.ID); err == nil {
-				lb.Viewers = v
-			}
+		default:
+			lb.Viewers = counts[lb.ID]
 		}
 		snap.LiveBroadcasts = append(snap.LiveBroadcasts, LiveBroadcast{ID: lb.ID, Title: lb.Title,
 			LiveChatID: lb.LiveChatID, Viewers: lb.Viewers, WatchURL: lb.WatchURL, BoundStreamID: lb.BoundStreamID})

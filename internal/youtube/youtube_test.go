@@ -24,6 +24,7 @@ type fake struct {
 	streams    []map[string]any
 	lastBody   string
 	puts       []string // "id=privacy" for every visibility change
+	videoCalls int
 	transition func(status string) (int, string)
 }
 
@@ -71,7 +72,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/liveStreams":
 		json.NewEncoder(w).Encode(map[string]any{"items": f.streams})
 	case "/videos":
-		json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"liveStreamingDetails": map[string]any{"concurrentViewers": "17"}}}})
+		f.videoCalls++
+		items := []any{}
+		for _, id := range strings.Split(q.Get("id"), ",") {
+			items = append(items, map[string]any{"id": id, "liveStreamingDetails": map[string]any{"concurrentViewers": "17"}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"items": items})
 	case "/liveBroadcasts/transition":
 		code, b := f.transition(q.Get("broadcastStatus"))
 		w.WriteHeader(code)
@@ -378,5 +384,30 @@ func TestVerticalKeyNotOnChannel(t *testing.T) {
 	}
 	if snap.Broadcast == nil || snap.Broadcast.ID != "b1" {
 		t.Fatalf("primary = %+v", snap.Broadcast)
+	}
+}
+
+func TestViewersInOneCallAndHealthyPoll(t *testing.T) {
+	s, f := verticalSetup(t, "active", false)
+	s.HealthyMaxAge = 120 * time.Second
+	snap := s.Snapshot(context.Background(), 0)
+	if f.videoCalls != 1 || *snap.Broadcast.Viewers != 17 || *snap.Vertical.Broadcast.Viewers != 17 {
+		t.Fatalf("videos calls %d, %+v", f.videoCalls, snap)
+	}
+	if !snap.Healthy() {
+		t.Fatal("live with a good ingest is healthy")
+	}
+	// 60 s old: past MaxAge (45 s) but still fresh enough while healthy
+	snap.At -= 60
+	s.write(snap)
+	f.active = nil
+	if again := s.Snapshot(context.Background(), -1); again.Broadcast == nil {
+		t.Fatal("healthy snapshot should be served from the cache")
+	}
+	// Unhealthy: back to MaxAge
+	snap.Ingest.Health = "noData"
+	s.write(snap)
+	if again := s.Snapshot(context.Background(), -1); again.Broadcast != nil && again.Broadcast.ID == "b1" && again.At == snap.At {
+		t.Fatal("unhealthy snapshot should be polled again")
 	}
 }

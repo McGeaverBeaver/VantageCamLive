@@ -423,6 +423,52 @@ func (c *Client) Viewers(ctx context.Context, videoID string) (*int, error) {
 	return &n, nil
 }
 
+// ViewersMany is Viewers for up to 50 videos in one call (1 unit): every id
+// maps to its concurrent viewers, or nil when YouTube reports none.
+func (c *Client) ViewersMany(ctx context.Context, videoIDs []string) (map[string]*int, error) {
+	out := map[string]*int{}
+	var ids []string
+	for _, id := range videoIDs {
+		if _, dup := out[id]; id != "" && !dup && len(ids) < 50 {
+			out[id] = nil
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var res struct {
+		Items []struct {
+			ID                   string `json:"id"`
+			LiveStreamingDetails struct {
+				ConcurrentViewers any `json:"concurrentViewers"`
+			} `json:"liveStreamingDetails"`
+		} `json:"items"`
+	}
+	q := url.Values{"part": {"liveStreamingDetails"}, "id": {strings.Join(ids, ",")}}
+	if err := c.getJSON(ctx, c.api("/videos", q), &res); err != nil {
+		return nil, err
+	}
+	for _, it := range res.Items {
+		var n int
+		switch v := it.LiveStreamingDetails.ConcurrentViewers.(type) {
+		case string:
+			var err error
+			if n, err = strconv.Atoi(v); err != nil {
+				continue
+			}
+		case float64:
+			n = int(v)
+		default:
+			continue
+		}
+		if _, ok := out[it.ID]; ok {
+			out[it.ID] = &n
+		}
+	}
+	return out, nil
+}
+
 // ---- live chat (Lake Facts chat game) -----------------------------------
 
 // ChatPage is a raw liveChatMessages.list answer.

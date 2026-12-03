@@ -1602,6 +1602,7 @@ no key there is no broadcast to watch.
 | `WATCHDOG_RTSP_CHECK` | `true` | Verify the camera is reachable before restarting |
 | `WATCHDOG_VERBOSE` | `true` | Detailed logging |
 | `YOUTUBE_POLL_SECONDS` | `45` | How often the dashboard and watchdog poll YouTube (one shared cache; 3 quota units per poll) |
+| `YOUTUBE_POLL_HEALTHY_SECONDS` | `120` | The same poll while the broadcast is live and YouTube reports a good ingest (saves about half the daily quota) |
 
 ### Discord Notifications
 

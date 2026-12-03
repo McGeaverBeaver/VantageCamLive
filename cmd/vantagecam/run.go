@@ -336,6 +336,7 @@ func youTubeService(store *secrets.Store, e *engine.Engine, dir string) *youtube
 		}},
 		SnapshotFile:  filepath.Join(dir, "youtube_snapshot.json"),
 		MaxAge:        youtube.PollSecondsFromEnv(),
+		HealthyMaxAge: youtube.HealthyPollFromEnv(),
 		StreamKey:     func() string { return store.Get("youtube_key") },
 		VerticalKey:   vs.ActiveKey,
 		FollowPrivacy: vs.FollowPrivacy,

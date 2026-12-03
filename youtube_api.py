@@ -58,6 +58,11 @@ PRIVACY_CHOICES = ("public", "unlisted", "private")
 # this file instead of the API.
 SNAPSHOT_FILE = os.path.join(os.getenv("VANTAGECAM_CONFIG_DIR", "/config"), "youtube_snapshot.json")
 SNAPSHOT_MAX_AGE = float(os.getenv("YOUTUBE_POLL_SECONDS", "45"))
+# While the broadcast is live and YouTube reports a healthy ingest, the poll
+# slows down to this (each poll costs about 3-4 units: ~300 an hour at 45 s
+# would eat most of the daily allowance on its own). Anything else - not
+# live, no data, an error - is polled at SNAPSHOT_MAX_AGE again.
+SNAPSHOT_HEALTHY_MAX_AGE = max(SNAPSHOT_MAX_AGE, float(os.getenv("YOUTUBE_POLL_HEALTHY_SECONDS", "120")))
 
 # liveStreams.status.healthStatus.status values that mean "YouTube is
 # receiving usable data". 'bad' means data arrives but with problems (bitrate,
@@ -442,6 +447,23 @@ class YouTubeClient:
         except (TypeError, ValueError):
             return None
 
+    def get_viewers_many(self, video_ids):
+        """{video_id: concurrent viewers or None} for up to 50 videos in one
+        call (1 unit)."""
+        ids = [v for v in video_ids if v][:50]
+        out = {v: None for v in ids}
+        if not ids:
+            return out
+        params = urlencode({"part": "liveStreamingDetails", "id": ",".join(ids)})
+        result = self._request(f"{API_BASE}/videos?{params}")
+        for item in result.get("items") or []:
+            viewers = (item.get("liveStreamingDetails") or {}).get("concurrentViewers")
+            try:
+                out[item.get("id")] = int(viewers) if viewers is not None else None
+            except (TypeError, ValueError):
+                pass
+        return out
+
     # ---- ingest (liveStreams) -----------------------------------------------
 
     def get_stream_health(self, stream_key):
@@ -518,6 +540,16 @@ def invalidate_snapshot():
         pass
 
 
+def snapshot_healthy(snap):
+    """Live on YouTube with a healthy ingest: nothing to watch closely."""
+    if not snap or not snap.get("available"):
+        return False
+    b = snap.get("broadcast") or {}
+    ingest = snap.get("ingest") or {}
+    return (b.get("state") == "active" and b.get("lifecycle") == "live"
+            and ingest.get("health") in ("good", "ok"))
+
+
 def snapshot(stream_key=None, max_age=None, on_error=None):
     """One combined poll - broadcast + viewers + ingest health - shared by every
     process through SNAPSHOT_FILE.
@@ -528,9 +560,9 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
          "kind": str, "note": str}
     'available' is False when the API could not be reached; 'note' says why.
     """
-    if max_age is None:
-        max_age = SNAPSHOT_MAX_AGE
     cached = _read_snapshot()
+    if max_age is None:
+        max_age = SNAPSHOT_HEALTHY_MAX_AGE if snapshot_healthy(cached) else SNAPSHOT_MAX_AGE
     if cached and max_age > 0 and time.time() - cached["at"] < max_age:
         return cached
 
@@ -554,22 +586,18 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
                 healths = {}
                 data["ingest_note"] = e.message
         broadcast, live, vertical = yt.get_broadcasts(main_key or None, vertical_key, healths)
-        if broadcast is not None and broadcast.get("state") == "active":
-            try:
-                broadcast["viewers"] = yt.get_viewers(broadcast["id"])
-            except YouTubeError:
-                broadcast["viewers"] = None
-        elif broadcast is not None:
-            broadcast["viewers"] = None
+        # Viewer counts of every broadcast on air in one videos call (1 unit)
+        on_air = [b for b in (broadcast, vertical) if b is not None and b.get("state") == "active"]
+        if len(live) > 1:
+            on_air += live
+        ids = list(dict.fromkeys(b["id"] for b in on_air))
+        try:
+            counts = yt.get_viewers_many(ids) if ids else {}
+        except YouTubeError:
+            counts = {}
+        for b in [x for x in (broadcast, vertical) if x is not None] + list(live):
+            b["viewers"] = counts.get(b["id"])
         data["broadcast"] = broadcast
-        if vertical is not None:
-            if vertical.get("state") == "active":
-                try:
-                    vertical["viewers"] = yt.get_viewers(vertical["id"])
-                except YouTubeError:
-                    vertical["viewers"] = None
-            else:
-                vertical["viewers"] = None
         # Every broadcast on air (chat game: the vertical broadcast's chat too)
         data["live_broadcasts"] = []
         for b in live:
@@ -577,11 +605,6 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
                 b = broadcast
             elif vertical is not None and b["id"] == vertical["id"]:
                 b = vertical
-            elif len(live) > 1:
-                try:
-                    b["viewers"] = yt.get_viewers(b["id"])
-                except YouTubeError:
-                    b["viewers"] = None
             data["live_broadcasts"].append({k: b.get(k) for k in (
                 "id", "title", "live_chat_id", "viewers", "watch_url", "bound_stream_id")})
         if broadcast is None:

@@ -41,12 +41,14 @@ class YouTubeBroadcastsTest(unittest.TestCase):
         self.active, self.upcoming = [], []
         self.streams = [stream("s-main", "main-key"), stream("s-vert", "vert-key")]
         self.puts = []
+        self.calls = []
         test = self
 
         class Fake(self.Y.YouTubeClient):
             def _request(self, url, data=None, method="GET", timeout=10):
                 u = urlparse(url)
                 q = parse_qs(u.query)
+                test.calls.append(u.path.rsplit("/", 1)[-1])
                 if u.path.endswith("/liveBroadcasts") and method == "PUT":
                     body = json.loads(data)
                     test.puts.append((body["id"], body["status"]["privacyStatus"]))
@@ -56,7 +58,9 @@ class YouTubeBroadcastsTest(unittest.TestCase):
                 if u.path.endswith("/liveStreams"):
                     return {"items": test.streams}
                 if u.path.endswith("/videos"):
-                    return {"items": [{"liveStreamingDetails": {"concurrentViewers": "3"}}]}
+                    ids = q["id"][0].split(",")
+                    return {"items": [{"id": v, "liveStreamingDetails": {"concurrentViewers": str(3 + i)}}
+                                      for i, v in enumerate(ids)]}
                 raise AssertionError(url)
         self.yt = Fake("id", "secret", "token")
 
@@ -112,6 +116,32 @@ class YouTubeBroadcastsTest(unittest.TestCase):
         self.active = [bc("wide", "s-main")]
         snap = self.Y.snapshot(stream_key="main-key", max_age=0)
         self.assertNotIn("vertical", snap)
+
+    def test_one_poll_costs_three_calls_with_both_live(self):
+        self.V.save_settings({"enabled": True, "follow_privacy": False})
+        self.Y._default_client = self.yt
+        self.active = [bc("wide", "s-main"), bc("tall", "s-vert")]
+        snap = self.Y.snapshot(stream_key="main-key", max_age=0)
+        self.assertEqual(sorted(self.calls), ["liveBroadcasts", "liveStreams", "videos"])
+        self.assertEqual((snap["broadcast"]["viewers"], snap["vertical"]["broadcast"]["viewers"]), (3, 4))
+        self.assertEqual([b["viewers"] for b in snap["live_broadcasts"]], [3, 4])
+
+    def test_poll_slows_down_while_live_and_healthy(self):
+        self.Y._default_client = self.yt
+        self.active = [bc("wide", "s-main")]
+        snap = self.Y.snapshot(stream_key="main-key", max_age=0)
+        self.assertTrue(self.Y.snapshot_healthy(snap))
+        # 60 s later: still served from the cache (healthy), no API call
+        snap["at"] -= 60
+        self.Y._write_snapshot(snap)
+        self.calls.clear()
+        self.Y.snapshot(stream_key="main-key")
+        self.assertEqual(self.calls, [])
+        # bad ingest: back to the fast poll
+        snap["ingest"]["health"] = "noData"
+        self.Y._write_snapshot(snap)
+        self.Y.snapshot(stream_key="main-key")
+        self.assertIn("liveBroadcasts", self.calls)
 
 
 if __name__ == "__main__":
