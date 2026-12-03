@@ -723,18 +723,17 @@ def get_active_broadcast(access_token):
         with urlopen(req, timeout=10) as response:
             result = json.loads(response.read().decode())
 
-            if result.get('items'):
-                broadcast = result['items'][0]
-                return {
-                    'id': broadcast['id'],
-                    'title': broadcast['snippet']['title'],
-                    'privacy': broadcast['status']['privacyStatus']
-                }
-        return None
+            # Every live broadcast (the 16:9 one and, with the vertical
+            # stream on, the 9:16 one)
+            return [{
+                'id': broadcast['id'],
+                'title': broadcast['snippet']['title'],
+                'privacy': broadcast['status']['privacyStatus']
+            } for broadcast in (result.get('items') or [])]
 
     except Exception as e:
         logger.error(f"Failed to get active broadcast: {e}")
-        return None
+        return []
 
 
 def set_broadcast_public(access_token, broadcast_id, title):
@@ -799,11 +798,17 @@ def ensure_broadcast_public():
     if not access_token:
         return False
 
-    broadcast = get_active_broadcast(access_token)
-    if not broadcast:
+    broadcasts = get_active_broadcast(access_token)
+    if not broadcasts:
         logger.warning("No active broadcast found")
         return False
+    ok = True
+    for broadcast in broadcasts:
+        ok = _ensure_one_public(access_token, broadcast) and ok
+    return ok
 
+
+def _ensure_one_public(access_token, broadcast):
     logger.info(f"Active broadcast: '{broadcast['title']}' - Privacy: {broadcast['privacy']}")
 
     if broadcast['privacy'] == 'public':

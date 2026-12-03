@@ -188,12 +188,72 @@ class ChatGameTest(unittest.TestCase):
                 return self.snap
         live = {"configured": True, "available": True,
                 "broadcast": {"state": "active", "live_chat_id": "chat1", "viewers": 4}}
-        self.assertEqual(self.G.ready(self.settings, now=T0, yt_module=YT(live))[0], "chat1")
+        self.assertEqual(self.G.ready(self.settings, now=T0, yt_module=YT(live))[0], ["chat1"])
         empty = dict(live, broadcast=dict(live["broadcast"], viewers=0))
         self.assertIsNone(self.G.ready(self.settings, now=T0, yt_module=YT(empty))[0])
         self.assertIsNone(self.G.ready(self.settings, now=T0, yt_module=YT({"configured": False}))[0])
         off = dict(self.settings, chat_enabled=False)
         self.assertIsNone(self.G.ready(off, now=T0, yt_module=YT(live))[0])
+
+    def test_two_rooms_score_once_and_post_in_both(self):
+        class TwoRooms(FakeYT):
+            def __init__(self, rooms):
+                super().__init__([])
+                self.rooms, self.sent_to = rooms, []
+
+            def list_chat_messages(self, chat_id, page_token=None, max_results=2000):
+                self.calls.append((chat_id, page_token))
+                return {"items": self.rooms[chat_id], "nextPageToken": "t-" + chat_id}
+
+            def send_chat_message(self, chat_id, text):
+                self.sent_to.append(chat_id)
+                self.sent.append(text)
+        m1 = dict(msg("u1", "Ann", "A", T0 + 5), id="m1")
+        yt = TwoRooms({
+            "wide": [m1, dict(msg("u2", "Bob", "B", T0 + 6), id="m2")],
+            # Ann answers in the vertical chat too: her first answer counts once
+            "tall": [dict(msg("u1", "Ann", "B", T0 + 7), id="m3"), dict(msg("u3", "Cy", "a", T0 + 8), id="m4")],
+        })
+        r = self.G.play_round(QUIZ, ["wide", "tall"], T0, T0 + 40, self.settings, yt=yt, now=T0 + 40)
+        self.assertEqual((r["answers"], r["correct"], r["posted_rooms"]), (3, 2, 2))
+        self.assertEqual(yt.sent_to, ["wide", "tall"])
+        self.assertIn("@Ann", yt.sent[0])
+        self.assertEqual(self.G.load_players()["players"]["u1"]["correct"], 1)
+        self.assertEqual(self.G.quota_used(now=T0 + 40), 5 + 5 + 50 + 50)
+        # each room continues from its own page token
+        self.G.play_round(QUIZ, ["wide", "tall"], T0 + 100, T0 + 140, self.settings, yt=yt, now=T0 + 140)
+        self.assertEqual(yt.calls[2:], [("wide", "t-wide"), ("tall", "t-tall")])
+
+    def test_a_failing_second_room_does_not_spoil_the_round(self):
+        class Flaky(FakeYT):
+            def list_chat_messages(self, chat_id, page_token=None, max_results=2000):
+                if chat_id == "tall":
+                    raise RuntimeError("chat ended")
+                return super().list_chat_messages(chat_id, page_token, max_results)
+        yt = Flaky([msg("u1", "Ann", "A", T0 + 5)])
+        r = self.G.play_round(QUIZ, ["wide", "tall"], T0, T0 + 40, self.settings, yt=yt, now=T0 + 40)
+        self.assertEqual((r["answers"], r["posted"]), (1, True))
+        self.assertIn("second chat", r["error"])
+
+    def test_ready_finds_the_vertical_broadcasts_chat(self):
+        class YT:
+            def snapshot(self, max_age=None):
+                return {"configured": True, "available": True,
+                        "broadcast": {"id": "w", "state": "active", "live_chat_id": "wide", "viewers": 4},
+                        "live_broadcasts": [{"id": "w", "live_chat_id": "wide", "viewers": 4},
+                                            {"id": "t", "live_chat_id": "tall", "viewers": 3}]}
+        ids, viewers, _ = self.G.chat_targets(self.settings, YT())
+        self.assertEqual((ids, viewers), (["wide", "tall"], 7))
+        self.assertEqual(self.G.ready(self.settings, now=T0, yt_module=YT())[0], ["wide", "tall"])
+        only_main = dict(self.settings, chat_all_broadcasts=False)
+        self.assertEqual(self.G.chat_targets(only_main, YT())[0], ["wide"])
+
+    def test_extra_video_id_setting(self):
+        v = self.L.video_id
+        self.assertEqual(v("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1"), "dQw4w9WgXcQ")
+        self.assertEqual(v("https://youtube.com/live/dQw4w9WgXcQ?si=x"), "dQw4w9WgXcQ")
+        self.assertEqual(v("dQw4w9WgXcQ"), "dQw4w9WgXcQ")
+        self.assertEqual(v("not an id"), "")
 
     def test_stream_delay_auto_and_manual(self):
         class YT:

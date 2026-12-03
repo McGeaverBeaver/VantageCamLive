@@ -36,6 +36,7 @@ TOKEN_FILE = os.path.join(RUNTIME_DIR, "relay_token")
 
 CAMERA_PATH = "cam"
 LOCAL_PATH = "live"
+VERTICAL_PATH = "vertical"   # 9:16 encode, loopback only (vertical_stream.py)
 RTSP_PORT = 8554
 RELAY_PORT_BASE = int(os.getenv("RTMP_RELAY_PORT_BASE", "19350"))
 LOCAL_APP = "vcl"
@@ -118,7 +119,19 @@ def destinations():
         out.append(("youtube", secrets_store.youtube_target(os.getenv("YOUTUBE_URL"), key)))
     for i, url in enumerate(secrets_store.split_url_list(secrets_store.get("simulcast_urls")), 1):
         out.append((f"simulcast{i}", url))
+    # Last, so turning it on or off never moves the other listeners' ports
+    vertical = _vertical_target()
+    if vertical:
+        out.append(("vertical", vertical))
     return out
+
+
+def _vertical_target():
+    try:
+        import vertical_stream
+        return vertical_stream.target_url()
+    except Exception:
+        return ""
 
 
 def render_relay():
@@ -156,6 +169,8 @@ def render_mediamtx():
             {"action": "read", "path": CAMERA_PATH},
             {"action": "publish", "path": LOCAL_PATH},
             {"action": "read", "path": LOCAL_PATH},
+            {"action": "publish", "path": VERTICAL_PATH},
+            {"action": "read", "path": VERTICAL_PATH},
         ],
     }]
     if local_stream:
@@ -226,12 +241,15 @@ def shell_facts():
         facts["CAMERA_INPUT_URL"] = ""  # never hand a credentialed URL to the shell
     # Loopback publish URLs; index 0 is YouTube when a key is set.
     yt = [d for d in dests if d["name"] == "youtube"]
-    sim = [d for d in dests if d["name"] != "youtube"]
+    vert = [d for d in dests if d["name"] == "vertical"]
+    sim = [d for d in dests if d["name"] not in ("youtube", "vertical")]
 
     def local_url(d):
         return f"rtmp://127.0.0.1:{d['listen_port']}/{LOCAL_APP}/{d['token']}"
     facts["RELAY_YOUTUBE_URL"] = local_url(yt[0]) if yt else ""
     facts["RELAY_SIMULCAST_URLS"] = ",".join(local_url(d) for d in sim)
+    facts["RELAY_VERTICAL_URL"] = local_url(vert[0]) if vert else ""
+    facts["VERTICAL_LOCAL_URL"] = f"rtsp://127.0.0.1:{RTSP_PORT}/{VERTICAL_PATH}"
     return "\n".join(f"{k}={shlex.quote(v)}" for k, v in facts.items()) + "\n"
 
 

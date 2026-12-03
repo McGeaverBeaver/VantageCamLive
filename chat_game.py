@@ -19,6 +19,13 @@ broadcast controls and the watchdog), so the game is frugal by design:
     spent the quiz cards carry on without the chat game until the quota
     resets at midnight Pacific.
 
+Two broadcasts (the 16:9 one and the vertical 9:16 one, see vertical_stream.py)
+have two chat rooms. With chat_all_broadcasts on (default) the game reads
+every live broadcast on the channel, plus an optional extra broadcast by video
+id (chat_extra_video_id); answers from all rooms are scored together (a viewer
+in both counts once) and the result is posted in every room. Each extra room
+costs one more list and one more insert per quiz.
+
 Chat text is untrusted. Only a single answer letter (or the exact choice
 text) is ever read from a message; names are cleaned before they are drawn.
 
@@ -354,42 +361,111 @@ def _youtube():
     return youtube_api
 
 
-def chat_target(settings, yt_module=None):
-    """(live_chat_id, viewers, reason). live_chat_id is None when the game
-    cannot run right now; reason says why."""
+EXTRA_LOOKUP_MAX_AGE = 600   # how long a looked-up extra broadcast's chat id is reused
+
+
+def _extra_room(settings, yt_module, now=None):
+    """(live_chat_id, viewers) of the broadcast in chat_extra_video_id, or
+    (None, None). The lookup (1 unit) is cached for EXTRA_LOOKUP_MAX_AGE."""
+    vid = settings.get("chat_extra_video_id") or ""
+    if not vid:
+        return None, None
+    now = now if now is not None else time.time()
+    cached = load_state().get("extra_room") or {}
+    if cached.get("video_id") == vid and now - cached.get("at", 0) < EXTRA_LOOKUP_MAX_AGE:
+        return cached.get("chat_id"), cached.get("viewers")
+    chat_id = viewers = None
+    try:
+        yt = yt_module.client()
+        b = yt.get_broadcast(vid)
+        if b and b.get("state") == "active" and b.get("live_chat_id"):
+            chat_id = b["live_chat_id"]
+            try:
+                viewers = yt.get_viewers(vid)
+            except Exception:
+                viewers = None
+        spend(2, now)
+    except Exception:
+        chat_id = None
+    _update_state(lambda st: st.update(extra_room={"video_id": vid, "at": now,
+                                                   "chat_id": chat_id, "viewers": viewers}))
+    return chat_id, viewers
+
+
+def chat_targets(settings, yt_module=None, now=None):
+    """([live_chat_id, ...], viewers, reason). The list is empty when the game
+    cannot run right now; reason says why. The main broadcast's room is first;
+    viewers is the total over the rooms (None when YouTube reports none)."""
     yt_module = yt_module or _youtube()
     snap = yt_module.snapshot(max_age=SNAPSHOT_MAX_AGE)
     if not snap.get("configured"):
-        return None, None, "YouTube API is not set up (client id, secret and refresh token)"
+        return [], None, "YouTube API is not set up (client id, secret and refresh token)"
     b = snap.get("broadcast")
+    rooms = []   # (chat_id, viewers)
+    reason = ""
     if not snap.get("available") or not b:
-        return None, None, snap.get("note") or "no live broadcast"
-    if b.get("state") != "active":
-        return None, None, "the broadcast is not live"
-    if not b.get("live_chat_id"):
-        return None, None, "this broadcast has no live chat"
-    return b["live_chat_id"], b.get("viewers"), ""
+        reason = snap.get("note") or "no live broadcast"
+    elif b.get("state") != "active":
+        reason = "the broadcast is not live"
+    elif not b.get("live_chat_id"):
+        reason = "this broadcast has no live chat"
+    else:
+        rooms.append((b["live_chat_id"], b.get("viewers")))
+    if snap.get("available") and settings.get("chat_all_broadcasts", True):
+        for lb in snap.get("live_broadcasts") or []:
+            if lb.get("live_chat_id"):
+                rooms.append((lb["live_chat_id"], lb.get("viewers")))
+    if snap.get("available"):
+        extra = _extra_room(settings, yt_module, now)
+        if extra[0]:
+            rooms.append(extra)
+    seen, ids, counts = set(), [], []
+    for cid, viewers in rooms:
+        if cid in seen:
+            continue
+        seen.add(cid)
+        ids.append(cid)
+        counts.append(viewers)
+    if not ids:
+        return [], None, reason or "no live broadcast"
+    known = [v for v in counts if isinstance(v, int)]
+    total = sum(known) if len(known) == len(counts) else (sum(known) or None)
+    return ids, total, ""
+
+
+def chat_target(settings, yt_module=None):
+    """(live_chat_id, viewers, reason) of the main room only (compatibility)."""
+    ids, viewers, reason = chat_targets(settings, yt_module)
+    return (ids[0] if ids else None), viewers, reason
 
 
 def ready(settings, now=None, yt_module=None):
-    """(chat_id, reason) - decided when a quiz card goes up."""
+    """([chat_id, ...] or None, reason) - decided when a quiz card goes up."""
     if not settings.get("chat_enabled"):
         return None, "off"
     if quota_left(settings, now=now) < COST_LIST:
         return None, "today's YouTube quota budget for the chat game is used up"
-    chat_id, viewers, reason = chat_target(settings, yt_module)
-    if not chat_id:
+    chat_ids, viewers, reason = chat_targets(settings, yt_module, now)
+    if not chat_ids:
         return None, reason
     if viewers == 0:
         return None, "nobody is watching right now"
-    return chat_id, ""
+    return chat_ids, ""
+
+
+def _as_rooms(chat_id):
+    if isinstance(chat_id, (list, tuple)):
+        return [c for c in chat_id if c]
+    return [chat_id] if chat_id else []
 
 
 def fetch_messages(chat_id, yt, now=None):
-    """Everything since the previous round (one API call, two if the saved
-    page token has expired)."""
+    """Everything since the previous round in one room (one API call, two if
+    the saved page token has expired)."""
     state = load_state()
-    token = state.get("page_token") if state.get("chat_id") == chat_id else None
+    token = (state.get("page_tokens") or {}).get(chat_id)
+    if token is None and state.get("chat_id") == chat_id:
+        token = state.get("page_token")     # state written by older versions
     try:
         result = yt.list_chat_messages(chat_id, page_token=token)
         spend(COST_LIST, now)
@@ -403,6 +479,10 @@ def fetch_messages(chat_id, yt, now=None):
     def fn(s):
         s["chat_id"] = chat_id
         s["page_token"] = result.get("nextPageToken")
+        tokens = s.get("page_tokens") if isinstance(s.get("page_tokens"), dict) else {}
+        tokens[chat_id] = result.get("nextPageToken")
+        # keep only a few rooms (old broadcasts' chats are dead)
+        s["page_tokens"] = dict(list(tokens.items())[-4:])
     _update_state(fn)
     return result.get("items") or []
 
@@ -454,18 +534,32 @@ def _remember(messages, now):
 
 
 def play_round(item, chat_id, shown_at, closed_at, settings, yt=None, now=None, rng=random):
-    """Read the chat, score, post. Never raises; returns the round record.
+    """Read the chat(s), score, post. Never raises; returns the round record.
+    chat_id is one live chat id or a list of them (16:9 + vertical rooms).
     Call it when the answer has reached viewers (reveal + stream delay)."""
     with _round_lock:
         return _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng)
 
 
 def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
+    rooms = _as_rooms(chat_id)
     record = {"at": int(now if now is not None else time.time()), "question": item["question"],
-              "answers": 0, "correct": 0, "posted": False, "message": "", "error": ""}
+              "answers": 0, "correct": 0, "posted": False, "message": "", "error": "",
+              "rooms": len(rooms), "posted_rooms": 0}
     try:
         yt = yt or _youtube().client()
-        _remember(fetch_messages(chat_id, yt, now), closed_at)
+        errors = []
+        for i, room in enumerate(rooms):
+            if i and quota_left(settings, now=now) < COST_LIST:
+                errors.append("quota budget used up before every chat was read")
+                break
+            try:
+                _remember(fetch_messages(room, yt, now), closed_at)
+            except Exception as e:
+                # the main room failing is fatal for the round, an extra one not
+                if i == 0:
+                    raise
+                errors.append(f"second chat: {getattr(e, 'message', e)}")
         # never count one message for two quizzes
         start = max(shown_at, _last_closed[0])
         _last_closed[0] = closed_at
@@ -474,12 +568,22 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
         record.update(answers=summary["answers"], correct=len(summary["winners"]))
         if settings.get("chat_replies", True):
             text = compose_message(item, summary, settings, rng)
-            if text and quota_left(settings, now=now) >= COST_INSERT:
-                yt.send_chat_message(chat_id, text)
+            for i, room in enumerate(rooms if text else []):
+                if quota_left(settings, now=now) < COST_INSERT:
+                    errors.append("result not posted" + (" in every chat" if i else "")
+                                  + ": quota budget for today is used up")
+                    break
+                try:
+                    yt.send_chat_message(room, text)
+                except Exception as e:
+                    if i == 0:
+                        raise
+                    errors.append(f"second chat: {getattr(e, 'message', e)}")
+                    continue
                 spend(COST_INSERT, now)
+                record["posted_rooms"] += 1
                 record.update(posted=True, message=text)
-            elif text:
-                record["error"] = "result not posted: quota budget for today is used up"
+        record["error"] = "; ".join(str(e) for e in errors)[:300]
     except Exception as e:
         record["error"] = str(getattr(e, "message", e))[:300]
         # a dead chat id (broadcast ended) is looked up afresh next round
@@ -579,14 +683,14 @@ def view(settings):
     state = load_state()
     data = load_players()
     try:
-        chat_id, viewers, reason = (None, None, "off") if not settings.get("chat_enabled") \
-            else chat_target(settings)
+        chat_ids, viewers, reason = ([], None, "off") if not settings.get("chat_enabled") \
+            else chat_targets(settings)
     except Exception as e:
-        chat_id, viewers, reason = None, None, str(e)
+        chat_ids, viewers, reason = [], None, str(e)
     players = [dict(p, id=cid) for cid, p in data["players"].items()]
     players.sort(key=lambda p: (-p["points"], p["name"].lower()))
     return {
-        "connected": bool(chat_id), "reason": reason, "viewers": viewers,
+        "connected": bool(chat_ids), "rooms": len(chat_ids), "reason": reason, "viewers": viewers,
         "quota_used": quota_used(state), "quota_budget": settings["chat_quota_daily"],
         "delay": _safe_delay(settings),
         "last_round": state.get("last_round"),

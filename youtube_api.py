@@ -152,21 +152,45 @@ class YouTubeClient:
 
     # ---- broadcasts -------------------------------------------------------
 
-    def get_active_broadcast(self):
+    def get_active_broadcast(self, stream_key=None):
         """The broadcast currently on air, or the next upcoming one.
 
         Returns None when the channel has neither. Privacy can be changed on
         an upcoming broadcast too, which is why both are considered.
+        """
+        return self.get_active_broadcasts(stream_key)[0]
+
+    def get_active_broadcasts(self, stream_key=None):
+        """(main, live): main as get_active_broadcast(); live = every broadcast
+        on air (the 16:9 one plus, with the vertical stream on, the 9:16 one).
+
+        With more than one on air, main is the one bound to the main stream
+        key's stream (STREAM_KEY or the youtube_key secret), so the broadcast
+        controls never pick up the vertical broadcast by accident.
         """
         for status in ("active", "upcoming"):
             params = urlencode({"part": "id,status,snippet,contentDetails",
                                 "broadcastStatus": status,
                                 "broadcastType": "all"})
             result = self._request(f"{API_BASE}/liveBroadcasts?{params}")
-            items = result.get("items") or []
-            if items:
-                return self._broadcast_record(items[0], status)
-        return None
+            items = [self._broadcast_record(b, status) for b in (result.get("items") or [])]
+            if not items:
+                continue
+            main = items[0]
+            if len(items) > 1:
+                key = stream_key if stream_key is not None else _secret("youtube_key")
+                stream_id = None
+                if key:
+                    try:
+                        stream_id = (self.get_stream_health(key) or {}).get("id")
+                    except YouTubeError:
+                        stream_id = None
+                for b in items:
+                    if stream_id and b.get("bound_stream_id") == stream_id:
+                        main = b
+                        break
+            return main, (items if status == "active" else [])
+        return None, []
 
     @staticmethod
     def _broadcast_record(b, state):
@@ -457,7 +481,7 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
                         "YOUTUBE_REFRESH_TOKEN to control the broadcast from here.")
         return data
     try:
-        broadcast = yt.get_active_broadcast()
+        broadcast, live = yt.get_active_broadcasts(stream_key)
         if broadcast is not None and broadcast.get("state") == "active":
             try:
                 broadcast["viewers"] = yt.get_viewers(broadcast["id"])
@@ -466,6 +490,18 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
         elif broadcast is not None:
             broadcast["viewers"] = None
         data["broadcast"] = broadcast
+        # Every broadcast on air (chat game: the vertical broadcast's chat too)
+        data["live_broadcasts"] = []
+        for b in live:
+            if broadcast is not None and b["id"] == broadcast["id"]:
+                b = broadcast
+            elif len(live) > 1:
+                try:
+                    b["viewers"] = yt.get_viewers(b["id"])
+                except YouTubeError:
+                    b["viewers"] = None
+            data["live_broadcasts"].append({k: b.get(k) for k in (
+                "id", "title", "live_chat_id", "viewers", "watch_url", "bound_stream_id")})
         if broadcast is None:
             data["note"] = "No active or upcoming broadcast on this channel."
         data["available"] = True

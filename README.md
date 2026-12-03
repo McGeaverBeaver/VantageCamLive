@@ -78,6 +78,7 @@ Transform a standard security camera feed into a professional broadcast without 
 - **Audio Control API** — Remote mute/unmute/music via HTTP endpoints
 - **Music Streaming** — Play background music from MP3 playlist instead of camera audio
 - **Simulcast** — Push the same encode to Facebook/Twitch/anything RTMP alongside YouTube
+- **Vertical 9:16 stream** — A second YouTube broadcast for phones, cut from the centre of the same picture (overlays included), with its own stream key
 
 ### Home Assistant *(v2.14+)*
 - **Presence rules** — who is home (from HA) decides what goes on air, evaluated inside VantageCam
@@ -415,6 +416,27 @@ The dashboard samples the encoder every 5 seconds and keeps 15 minutes of histor
 stat tiles now carry sparklines with a hover readout, and gaps are drawn as gaps — a
 break in the line *is* the outage, which is exactly what you want to see at a glance.
 
+### 📱 Vertical 9:16 Stream (alongside the 16:9 one)
+WebUI → **Broadcast** → **Vertical Stream (9:16)**. Off by default. When on, the encoder splits
+the composited 2560x1440 picture: the 16:9 output is unchanged, and a second branch takes the
+centre 9:16 (`crop=810:1440:875:0`, the same region the layout editor's *mobile crop guide*
+shows), scales it to 1080x1920 (or leaves it at 810x1440) and encodes it with the same encoder
+(VAAPI or x264) at its own bitrate. The audio is the same.
+
+- **Its own broadcast:** create a second stream key in YouTube Studio and paste it in the panel
+  (stored as the secret `youtube_vertical_key`, masked like the main key).
+- **Can't take the 16:9 stream down:** the 9:16 encode goes to a loopback-only MediaMTX path,
+  and a separate forwarder copies it (no re-encode) to the vertical ingest with its own retry
+  and backoff. If the encoder ever refuses to start with the 9:16 output, it starts without it
+  and the panel says so until you Save & Apply again.
+- **Live status** in the panel (Streaming / Waiting / Retrying ...), and in the event timeline.
+- **Trivia chat game:** with two broadcasts there are two chats. The game reads answers from
+  every live broadcast's chat (a viewer in both counts once) and posts the result in both. An
+  extra broadcast can also be named by video ID (Lake Facts → Chat game).
+- Needs direct-to-YouTube mode (`ENABLE_LOCAL_STREAM=false`).
+- With `SCALING_MODE=fit` and a wide camera, the 9:16 frame shows the camera band with your
+  overlays above and below it; keep what matters inside the guide's undimmed middle.
+
 ### 📡 Simulcast to Facebook / Twitch / Anywhere
 `SIMULCAST_URLS` takes a comma-separated list of complete RTMP URLs (each including its own
 key). The encoder switches to FFmpeg's `tee` muxer with `onfail=ignore` on **every** leg, so
@@ -646,6 +668,7 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/logs?name=watchdog\|ffmpeg\|weather` | GET | Tail logs |
 | `/api/overlay/{weather,tl,tr,fallback,facts}` | GET | Current overlay PNGs (zero CPU) |
 | `/api/layout` | GET/POST | Overlay positions (`?apply=true` also restarts the encoder) |
+| `/api/vertical` | GET/POST | Vertical 9:16 stream settings and live status (`?apply=true` also restarts the encoder) |
 | `/api/facts` | GET | Lake Facts settings, library, usage and cost |
 | `/api/facts/settings` | POST | Save Lake Facts settings (`?apply=true` restarts the encoder when the card is switched on/off) |
 | `/api/facts/leaderboard-reset` / `/api/facts/player-hide?id=&hidden=1` | POST | Reset the chat-game leaderboard; hide or unhide one player |

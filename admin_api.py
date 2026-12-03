@@ -56,6 +56,7 @@ import relays
 import secrets_store
 import lake_facts
 import chat_game
+import vertical_stream
 
 # ==============================================================================
 #  CONFIGURATION
@@ -1417,6 +1418,12 @@ def _inspect_stream_key():
     }
 
 
+def vertical_view():
+    v = vertical_stream.view()
+    v["direct_mode"] = _BOOT_HAD_YOUTUBE_KEY and not ENABLE_LOCAL_STREAM
+    return v
+
+
 def build_config_view():
     """Effective configuration with every secret masked."""
     def mask(value):
@@ -1501,6 +1508,7 @@ def replace_secret(name, value):
     if not isinstance(value, str):
         return False, "value must be a string", 400
     current = next(i for i in secrets_store.describe() if i["name"] == name)
+    had_value = bool(secrets_store.get(name))
     if not current["editable"]:
         return False, ("this secret comes from a Docker secret file and cannot be "
                        "changed here - replace the file instead"), 409
@@ -1520,6 +1528,21 @@ def replace_secret(name, value):
     except OSError as e:
         log(f"Relay config refresh failed ({e.strerror})")
     applies = secrets_store.BY_NAME[name][4]
+    if name == vertical_stream.KEY_SECRET:
+        # Only the vertical forwarder uses the key: a replaced key just
+        # reconnects it, the 16:9 stream stays up. The encoder restarts only
+        # when the 9:16 output has to be added or removed.
+        vs = vertical_stream.load_settings()
+        if not vs["enabled"]:
+            return True, "Saved. Turn the vertical stream on to use it.", 200
+        if had_value and value:
+            vertical_stream.request_reconnect()
+            return True, "Saved - the vertical stream reconnects with it (16:9 not interrupted).", 200
+        if get_broadcast_pid() or get_compositor_pid():
+            ok, _ = signal_broadcast_restart("vertical stream key " + ("added" if value else "cleared"))
+            return True, ("Saved - the encoder is restarting to " + ("add" if value else "remove")
+                          + " the 9:16 output." if ok else "Saved - applies on the next encoder start."), 200
+        return True, "Saved - applies on the next encoder start.", 200
     if name == "youtube_key" and value and not _BOOT_HAD_YOUTUBE_KEY:
         return True, "Saved. Restart the container to start the YouTube leg.", 200
     if applies == "encoder":
@@ -1653,6 +1676,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json(secrets_view())
         elif path == "/api/config":
             self.send_json(build_config_view())
+        elif path == "/api/vertical":
+            self.send_json(vertical_view())
         elif path == "/api/preview/stream":
             self._serve_preview_stream()
         elif path == "/api/preview/snapshot":
@@ -1952,6 +1977,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": f"probe failed: {e}"}, 500)
         elif path == "/api/layout":
             self._handle_layout_save(query)
+        elif path == "/api/vertical":
+            self._handle_vertical_save(query)
         elif path == "/api/layout/reset":
             saved = overlay_layout.save(overlay_layout.defaults())
             preview.stop()
@@ -2038,6 +2065,41 @@ class AdminHandler(BaseHTTPRequestHandler):
                                  f"{', from ' + entry['start'] if entry['start'] else ''}"
                                  f"{', until ' + entry['end'] if entry['end'] else ''}")
         self.send_json({"ok": True, "entry": entry, "report": sponsors.report()})
+
+    def _handle_vertical_save(self, query):
+        """Vertical 9:16 stream settings. The encoder fixes its outputs at
+        launch, so 'apply' restarts it (a few seconds off air on both)."""
+        body = self._read_body(limit=8192)
+        try:
+            raw = json.loads(body or b"{}")
+        except ValueError:
+            raw = None
+        if not isinstance(raw, dict):
+            self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+            return
+        before = vertical_stream.load_settings()
+        saved = vertical_stream.save_settings({**before, **raw})
+        try:
+            relays.render()     # adds/removes the vertical relay listener's target
+        except OSError as e:
+            log(f"Relay config refresh failed ({e.strerror})")
+        log(f"Vertical stream settings saved (enabled={saved['enabled']}, {saved['resolution']}, "
+            f"{saved['bitrate_kbps']}k)")
+        events.record("vertical", "Vertical 9:16 stream " + ("enabled" if saved["enabled"] else "disabled")
+                      + f" ({saved['resolution']}, {saved['bitrate_kbps']}k)", "info")
+        message = "Saved. Restart the stream to apply it."
+        if saved["enabled"] and not vertical_stream.has_key():
+            message = "Saved. Add the vertical stream key to start it."
+        if (query.get("apply") or [""])[0].lower() in ("1", "true", "yes"):
+            if broadcast_is_paused():
+                message = "Saved - applies when you press Start."
+            else:
+                ok, msg = signal_broadcast_restart("vertical stream settings")
+                message = ("Saved - the encoder is restarting with "
+                           + ("both outputs" if saved["enabled"] else "the 16:9 output only")
+                           + " (a few seconds off air)." if ok
+                           else f"Saved, but the broadcast could not be restarted: {msg}")
+        self.send_json({"ok": True, "message": message, **vertical_view()})
 
     def _handle_layout_save(self, query):
         body = self._read_body(limit=16384)

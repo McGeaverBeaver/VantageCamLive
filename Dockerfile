@@ -84,7 +84,8 @@ COPY secrets_store.py /secrets_store.py
 COPY redact.py /redact.py
 COPY relays.py /relays.py
 COPY rtmp_relay.py /rtmp_relay.py
-RUN sed -i 's/\r$//' /secrets_store.py /redact.py /relays.py /rtmp_relay.py /start.sh /weather.py /audio_api.py /watchdog.py /admin_api.py /overlay_layout.py /ingest_probe.py /youtube_api.py /events.py /sponsors.py /sun_times.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py \
+COPY vertical_stream.py /vertical_stream.py
+RUN sed -i 's/\r$//' /secrets_store.py /redact.py /relays.py /rtmp_relay.py /vertical_stream.py /start.sh /weather.py /audio_api.py /watchdog.py /admin_api.py /overlay_layout.py /ingest_probe.py /youtube_api.py /events.py /sponsors.py /sun_times.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py \
     && chmod +x /start.sh /watchdog.py /admin_api.py /ingest_probe.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py
 
 # 6. Create config directory and health check script

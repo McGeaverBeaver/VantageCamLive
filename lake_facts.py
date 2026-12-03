@@ -156,6 +156,8 @@ DEFAULTS = {
     "chat_delay_auto": True,
     "chat_delay_seconds": 30,
     "chat_quota_daily": 3000,
+    "chat_all_broadcasts": True,     # every live broadcast's chat (16:9 + vertical)
+    "chat_extra_video_id": "",       # an extra broadcast by video id (optional)
     "leaderboard_title": "",
     "leaderboard_every": 8,
     "leaderboard_seconds": 20,
@@ -299,11 +301,23 @@ def sanitize_settings(raw):
     s["chat_delay_auto"] = bool(raw.get("chat_delay_auto", d["chat_delay_auto"]))
     s["chat_delay_seconds"] = _num(raw.get("chat_delay_seconds"), d["chat_delay_seconds"], 0, 120, int)
     s["chat_quota_daily"] = _num(raw.get("chat_quota_daily"), d["chat_quota_daily"], 0, 10000, int)
+    s["chat_all_broadcasts"] = bool(raw.get("chat_all_broadcasts", d["chat_all_broadcasts"]))
+    s["chat_extra_video_id"] = video_id(raw.get("chat_extra_video_id", ""))
     s["leaderboard_title"] = _clean_text(raw.get("leaderboard_title", ""), 50)
     s["leaderboard_every"] = _num(raw.get("leaderboard_every"), d["leaderboard_every"], 0, 100, int)
     s["leaderboard_seconds"] = _num(raw.get("leaderboard_seconds"), d["leaderboard_seconds"], 5, 120, int)
     s["leaderboard_size"] = _num(raw.get("leaderboard_size"), d["leaderboard_size"], 3, 10, int)
     return s
+
+
+def video_id(value):
+    """An 11-character YouTube video id from an id or a watch/live/youtu.be
+    URL, or '' when there is none."""
+    text = str(value or "").strip()
+    m = re.search(r"(?:v=|youtu\.be/|/live/|/shorts/)([A-Za-z0-9_-]{11})", text)
+    if m:
+        return m.group(1)
+    return text if re.fullmatch(r"[A-Za-z0-9_-]{11}", text) else ""
 
 
 def load_settings():

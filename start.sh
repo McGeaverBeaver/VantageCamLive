@@ -402,6 +402,12 @@ camera_relay_ready() {
         printf "DESCRIBE rtsp://127.0.0.1:8554/cam RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n" >&3
         IFS= read -r l <&3; case "$l" in "RTSP/1.0 200"*) exit 0;; *) exit 1;; esac' 2>/dev/null
 }
+# Any loopback MediaMTX path that currently has a publisher (DESCRIBE -> 200)
+rtsp_path_ready() {
+    timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8554 || exit 1
+        printf "DESCRIBE rtsp://127.0.0.1:8554/%s RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n" "$1" >&3
+        IFS= read -r l <&3; case "$l" in "RTSP/1.0 200"*) exit 0;; *) exit 1;; esac' _ "$1" 2>/dev/null
+}
 # Camera usable end to end: reachable on TCP AND served by the relay.
 camera_ready() { check_rtsp_basic && camera_relay_ready; }
 # After the camera comes back, MediaMTX needs a few seconds to re-pull it;
@@ -465,11 +471,23 @@ choose_youtube_rate_control() {
             -f lavfi -i testsrc2=s=1280x720:r=20 -t 1 -vf 'format=nv12,hwupload' \
             $common -rc_mode QVBR -global_quality "$YOUTUBE_QUALITY" -b:v ${max_k}k -maxrate ${max_k}k -bufsize ${buf_k}k \
             -f null - >/dev/null 2>&1; then
+        YT_RC_QVBR=1
         YT_VAAPI_CODEC="$common -rc_mode QVBR -global_quality $YOUTUBE_QUALITY -b:v ${max_k}k -maxrate ${max_k}k -bufsize ${buf_k}k"
         log "[Encoder] h264_vaapi QVBR q=$YOUTUBE_QUALITY, cap ${max_k}k"
     else
         YT_VAAPI_CODEC="$common -rc_mode VBR -b:v $(( max_k * 83 / 100 ))k -maxrate ${max_k}k -bufsize ${buf_k}k"
         log "[Encoder] driver rejected QVBR - h264_vaapi VBR $(( max_k * 83 / 100 ))k, cap ${max_k}k"
+    fi
+}
+
+# Same rate control for another bitrate cap (the 9:16 vertical encode)
+YT_RC_QVBR=0
+vaapi_codec_for() {
+    local max_k=$1 buf_k=$(( $1 * 2 )) common="-c:v h264_vaapi -profile:v high -compression_level 1 -bf 2 -g 60"
+    if [ "$YT_RC_QVBR" = "1" ]; then
+        echo "$common -rc_mode QVBR -global_quality $YOUTUBE_QUALITY -b:v ${max_k}k -maxrate ${max_k}k -bufsize ${buf_k}k"
+    else
+        echo "$common -rc_mode VBR -b:v $(( max_k * 83 / 100 ))k -maxrate ${max_k}k -bufsize ${buf_k}k"
     fi
 }
 
@@ -1201,6 +1219,203 @@ case "$KEYFRAME_SECONDS" in
     (*) KEYFRAME_ARGS=(-force_key_frames "expr:gte(t,n_forced*${KEYFRAME_SECONDS})") ;;
 esac
 
+
+# ==============================================================================
+#  VERTICAL 9:16 STREAM  (settings: vertical_stream.py / WebUI Broadcast page)
+# ==============================================================================
+# When on, the composited 2560x1440 picture is split in two: the 16:9 branch
+# is exactly what it was, the second branch is the centre 9:16 crop (the
+# layout editor's mobile crop guide), scaled and encoded with the same
+# encoder strategy. That encode is a second FFmpeg output to a loopback-only
+# MediaMTX path; the forwarder further down copies it to the vertical ingest
+# (through the key-injecting RTMP relay) with its own retry and backoff, so a
+# dead vertical ingest never takes the 16:9 stream down.
+VERTICAL_ACTIVE=0           # the next/current launch carries the 9:16 output
+VERTICAL_SKIP=0             # leave it out of the next launch attempt
+VERTICAL_HW_CROP=""         # 1 when crop works on VAAPI frames (probed once)
+VERTICAL_PROVEN_SIG=""      # settings the camera encoder has started with
+VERTICAL_SUSPEND_FILE="$RUNTIME_DIR/vertical_suspended"
+rm -f "$VERTICAL_SUSPEND_FILE"
+
+load_vertical_facts() {
+    VERTICAL_ENABLED=false; VERTICAL_HAS_KEY=false; VERTICAL_SIG=""
+    local f
+    f=$(python3 /vertical_stream.py shell 2>/dev/null) && eval "$f"
+}
+vertical_status() { python3 /vertical_stream.py status "$@" >/dev/null 2>&1; }
+
+# Can the GPU pipeline crop without leaving the GPU? FFmpeg 6.1's crop filter
+# refuses VAAPI frames; newer ones crop them and scale_vaapi honours it.
+# Checked for real: a red picture with a blue centre column must come out
+# with a blue left edge. Otherwise the GPU path crops a downloaded copy.
+probe_vertical_hw_crop() {
+    [ -n "$VERTICAL_HW_CROP" ] && return 0
+    VERTICAL_HW_CROP=0
+    local px
+    px=$(timeout 20 ffmpeg -hide_banner -v error -nostdin -init_hw_device vaapi=va:$VAAPI_DEVICE -filter_hw_device va \
+        -f lavfi -i "color=red:s=2560x1440:d=1,drawbox=x=875:y=0:w=810:h=1440:color=blue:t=fill" -frames:v 1 \
+        -vf "format=nv12,hwupload,${VERTICAL_CROP},scale_vaapi=w=270:h=480:format=nv12,hwdownload,format=nv12,crop=8:8:0:236,scale=1:1,format=rgb24" \
+        -f rawvideo - 2>/dev/null | od -An -tu1 | tr -s ' ')
+    set -- $px
+    if [ "$#" -ge 3 ] && [ "$3" -gt 150 ] && [ "$1" -lt 100 ]; then
+        VERTICAL_HW_CROP=1
+        log "[Vertical] 9:16 crop runs on the GPU"
+    else
+        log "[Vertical] 9:16 crop: this FFmpeg cannot crop on the GPU - cropping a downloaded copy on the CPU"
+    fi
+}
+
+# Decides, in the supervisor's own shell, whether the next launch carries the
+# 9:16 output (the launch itself runs in a subshell and inherits the result).
+vertical_decide() {
+    VERTICAL_ACTIVE=0
+    [ "$DIRECT_YOUTUBE_MODE" = "true" ] || return 0
+    load_vertical_facts
+    [ "$VERTICAL_ENABLED" = "true" ] && [ "$VERTICAL_HAS_KEY" = "true" ] || return 0
+    [ "$VERTICAL_SKIP" = "1" ] && return 0
+    [ "$(cat "$VERTICAL_SUSPEND_FILE" 2>/dev/null)" = "$VERTICAL_SIG" ] && return 0
+    VERTICAL_ACTIVE=1
+    if [ "$HARDWARE_ACCEL" = "true" ] && [ "$COMPOSITE_MODE" = "gpu" ]; then probe_vertical_hw_crop; fi
+}
+
+# Filter tail from the composited picture [$1] to [vvert] for graph kind $2:
+#   gpu - VAAPI surfaces end to end, hw - CPU frames + VAAPI encode, cpu - software
+vertical_tail() {
+    local src=$1 scale_hw="scale_vaapi=w=${VERTICAL_W}:h=${VERTICAL_H}:mode=hq:format=nv12"
+    case "$2" in
+        gpu)
+            if [ "$VERTICAL_HW_CROP" = "1" ]; then
+                echo "[$src]${VERTICAL_CROP},${scale_hw}[vvert]"
+            else
+                echo "[$src]hwdownload,format=nv12,${VERTICAL_CROP},hwupload,${scale_hw}[vvert]"
+            fi ;;
+        hw)  echo "[$src]${VERTICAL_CROP},format=nv12,hwupload,${scale_hw}[vvert]" ;;
+        *)   echo "[$src]${VERTICAL_CROP},scale=${VERTICAL_W}:${VERTICAL_H}:flags=bicubic,format=yuv420p[vvert]" ;;
+    esac
+}
+
+# "<chain>;[LAST]<16:9 tail>" -> the same graph with split=2 and the 9:16 branch.
+# The 16:9 tail is reused unchanged. No-op unless VERTICAL_ACTIVE.
+with_vertical_branch() {
+    local graph="$1" kind="$2"
+    if [ "$VERTICAL_ACTIVE" != "1" ]; then echo "$graph"; return; fi
+    local tail="${graph#"${FILTER_CHAIN};[${LAST_V}]"}"
+    echo "${FILTER_CHAIN};[${LAST_V}]split=2[vmain][vside];[vmain]${tail};$(vertical_tail vside "$kind")"
+}
+
+# The second output (array VERT_OUT): 9:16 video + the same audio source ($1),
+# to the loopback MediaMTX path. Empty unless VERTICAL_ACTIVE.
+vertical_output_args() {
+    VERT_OUT=()
+    [ "$VERTICAL_ACTIVE" = "1" ] || return 0
+    local codec
+    if [ "$HARDWARE_ACCEL" = "true" ]; then
+        codec=$(vaapi_codec_for "$VERTICAL_BITRATE_K")
+    else
+        codec="-c:v libx264 -preset $SOFTWARE_PRESET -crf $SOFTWARE_CRF -b:v ${VERTICAL_BITRATE_K}k -maxrate ${VERTICAL_BITRATE_K}k -bufsize $(( VERTICAL_BITRATE_K * 2 ))k -g 60"
+    fi
+    # shellcheck disable=SC2206
+    VERT_OUT=(-map "[vvert]" -map "$1" $codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 \
+              -f rtsp -rtsp_transport tcp "$VERTICAL_LOCAL_URL")
+}
+
+# --- Vertical forwarder: copies the encoder's 9:16 output from the loopback
+# MediaMTX path to the vertical ingest (relay adds the key). No re-encode.
+# It has its own retry/backoff and is the only thing a dead vertical ingest
+# can take down. Writes vertical_status.json for the WebUI's live indicator.
+if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
+    (
+        fails=0; last_state=""; last_note=""
+        set_state() {
+            # write on a change, and every call while streaming (heartbeat)
+            if [ "$1" != "$last_state" ] || [ "${2:-}" != "$last_note" ] || [ "$1" = "streaming" ]; then
+                vertical_status "$@"
+                last_note="${2:-}"
+            fi
+            if [ "$1" != "$last_state" ]; then
+                case "$1" in
+                    streaming) log "[Vertical] forwarding the 9:16 stream to its ingest" ;;
+                    no_key)    log "[Vertical] enabled but no vertical stream key is set" ;;
+                    suspended) ;;
+                    off)       [ -n "$last_state" ] && log "[Vertical] off" ;;
+                esac
+                last_state=$1
+            fi
+        }
+        while true; do
+            load_vertical_facts
+            if [ "$VERTICAL_ENABLED" != "true" ]; then set_state off; fails=0; sleep 10; continue; fi
+            if [ "$VERTICAL_HAS_KEY" != "true" ]; then set_state no_key "Add the vertical stream key"; sleep 10; continue; fi
+            if [ "$(cat "$VERTICAL_SUSPEND_FILE" 2>/dev/null)" = "$VERTICAL_SIG" ]; then
+                set_state suspended "The encoder would not start with the 9:16 output. Save & Apply to try again."
+                sleep 10; continue
+            fi
+            if is_paused; then set_state waiting "Broadcast stopped"; sleep 5; continue; fi
+            if ! rtsp_path_ready "${VERTICAL_LOCAL_URL##*/}"; then
+                set_state waiting "Waiting for the encoder's 9:16 output"
+                sleep 3; continue
+            fi
+            # Current relay listener for the vertical destination
+            load_stream_facts >/dev/null 2>&1
+            if [ -z "$RELAY_VERTICAL_URL" ]; then
+                set_state retrying "The vertical URL is not a valid rtmp:// or rtmps:// address"
+                sleep 15; continue
+            fi
+            rm -f "$RUNTIME_DIR/vertical_reconnect"
+            set_state connecting "Connecting to the vertical ingest"
+            started=$(date +%s)
+            : > "$RUNTIME_DIR/vertical_ffmpeg.log"
+            ffmpeg -hide_banner -loglevel warning -nostdin -rtsp_transport tcp -i "$VERTICAL_LOCAL_URL" \
+                -map 0 -c copy -f flv "$RELAY_VERTICAL_URL" \
+                </dev/null >/dev/null 2> >(scrub_key | tee -a "$RUNTIME_DIR/vertical_ffmpeg.log" | while IFS= read -r _l; do log "[Vertical] $_l"; done) &
+            pid=$!
+            beat=0
+            while kill -0 "$pid" 2>/dev/null; do
+                sleep 5; beat=$((beat + 5))
+                # streaming once it has stayed up 10s; refresh the report every 30s
+                if [ "$beat" -ge 10 ] && { [ "$last_state" != "streaming" ] || [ $((beat % 30)) -eq 0 ]; }; then
+                    set_state streaming ""
+                    fails=0
+                fi
+                load_vertical_facts
+                if [ "$VERTICAL_ENABLED" != "true" ]; then kill "$pid" 2>/dev/null; fi
+                # Key replaced in the WebUI: reconnect so the relay uses it
+                if [ -f "$RUNTIME_DIR/vertical_reconnect" ]; then
+                    rm -f "$RUNTIME_DIR/vertical_reconnect"
+                    log "[Vertical] stream key replaced - reconnecting"
+                    kill "$pid" 2>/dev/null; fails=0
+                fi
+            done
+            wait "$pid" 2>/dev/null
+            ran=$(( $(date +%s) - started ))
+            fails=$((fails + 1))
+            backoff=$(( fails * 5 )); [ "$backoff" -gt 60 ] && backoff=60
+            why=$(grep -v '^\s*$' "$RUNTIME_DIR/vertical_ffmpeg.log" 2>/dev/null | tail -n 1 | cut -c1-200)
+            # A restart of the main encoder ends the input too: that is not
+            # a vertical failure, just wait for the output to come back.
+            if ! rtsp_path_ready "${VERTICAL_LOCAL_URL##*/}"; then
+                fails=0
+                set_state waiting "Waiting for the encoder's 9:16 output"
+                sleep 2; continue
+            fi
+            log "[Vertical] forwarder stopped after ${ran}s${why:+ ($why)} - retrying in ${backoff}s"
+            [ "$fails" = "3" ] && record_event "vertical_fail" "warn" "Vertical 9:16 stream keeps disconnecting${why:+: $why} (16:9 unaffected)"
+            set_state retrying "Disconnected${why:+: $why} - retry in ${backoff}s"
+            sleep "$backoff"
+        done
+    ) &
+else
+    load_vertical_facts
+    [ "$VERTICAL_ENABLED" = "true" ] && log "[Vertical] the 9:16 stream needs direct-to-YouTube mode (ENABLE_LOCAL_STREAM=false) - not started"
+    [ "$VERTICAL_ENABLED" = "true" ] && vertical_status unsupported "Needs direct-to-YouTube mode (ENABLE_LOCAL_STREAM=false)"
+fi
+
+# Did the last failed start die on the 9:16 output (output file #1)?
+vertical_broke_start() {
+    [ "$VERTICAL_ACTIVE" = "1" ] || return 1
+    tail -n 20 "$FFMPEG_LOG" 2>/dev/null | grep -qE "output file #1|output stream 1:|/${VERTICAL_LOCAL_URL##*/}"
+}
+
 if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
     log "--- Direct YouTube Mode: Single FFmpeg pipeline ---"
 
@@ -1226,17 +1441,26 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
             local hw_init=""
             local video_codec="-c:v libx264 -preset $SOFTWARE_PRESET -crf $SOFTWARE_CRF -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
         fi
+        local vkind=cpu
+        if [ "$COMPOSITE_MODE" = "gpu" ]; then vkind=gpu; elif [ "$HARDWARE_ACCEL" = "true" ]; then vkind=hw; fi
+        final_filters=$(with_vertical_branch "$final_filters" "$vkind")
+        [ "$VERTICAL_ACTIVE" = "1" ] && log "[Vertical] 9:16 output on (${VERTICAL_W}x${VERTICAL_H}, ${VERTICAL_BITRATE_K}k)" >&2
 
         # Combine RTSP Input + Overlay Inputs
         # NOTE: stdout stays redirected to stderr so $(...) PID capture stays clean;
         # stderr is tee'd into $FFMPEG_LOG for the Admin WebUI log viewer.
+        # The 9:16 output (VERT_OUT, empty when off) follows the 16:9 one, so
+        # the 16:9 output stays output #0 with its options unchanged.
         if [ "$audio_mode" = "unmuted" ]; then
-            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            vertical_output_args "0:a?"
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         elif [ "$audio_mode" = "music" ]; then
             # Music mode: stream from playlist, loop infinitely with -stream_loop -1
-            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            vertical_output_args "$((INPUT_COUNT)):a"
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         else
-            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            vertical_output_args "$((INPUT_COUNT)):a"
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         fi
         echo $!
     }
@@ -1263,6 +1487,18 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
             local hw_init=""
             local video_codec="-c:v libx264 -preset $SOFTWARE_PRESET -tune stillimage -b:v $YOUTUBE_BITRATE -maxrate $YOUTUBE_BITRATE -bufsize 9000k -g 60"
         fi
+        # The vertical broadcast shows the BRB card too instead of dropping -
+        # once these settings have started on the camera at least once, so a
+        # broken 9:16 setup can never keep the BRB screen off air either.
+        VERTICAL_SKIP=0
+        vertical_decide
+        [ "$VERTICAL_PROVEN_SIG" = "$VERTICAL_SIG" ] || VERTICAL_ACTIVE=0
+        if [ "$HARDWARE_ACCEL" = "true" ]; then
+            final_filters=$(with_vertical_branch "$final_filters" hw)
+        else
+            final_filters=$(with_vertical_branch "$final_filters" cpu)
+        fi
+        vertical_output_args "$((INPUT_COUNT)):a"
 
         # Combine BRB Input + Overlay Inputs + Silent Audio (at the end)
         ffmpeg -hide_banner -loglevel warning $hw_init \
@@ -1272,7 +1508,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
             -map "[vfinal]" -map $((INPUT_COUNT)):a \
             $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k \
             $FFMPEG_PROGRESS_ARG \
-            $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
         echo $!
     }
 
@@ -1339,6 +1575,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                         fi
                     fi
                     rm -f "$FFMPEG_PROGRESS_FILE"; touch "$FFMPEG_PROGRESS_FILE"; LAST_MTIME=""; FROZEN_COUNT=0; LAST_FRAME=""; VIDEO_FROZEN_COUNT=0
+                    vertical_decide
                     FFMPEG_PID=$(run_camera_ffmpeg "$AUDIO_MODE")
                     FFMPEG_START_TIME=$(date +%s)
                     sleep 2
@@ -1346,6 +1583,12 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     note_encoder_exit
                     log "Startup attempt $((RETRY_COUNT+1)) failed. Retrying in 2s..."
                     RETRY_COUNT=$((RETRY_COUNT+1))
+                    # Never let the 9:16 output keep the 16:9 stream off air:
+                    # the last attempt goes without it (sooner if FFmpeg
+                    # blamed it).
+                    if [ "$VERTICAL_ACTIVE" = "1" ] && { vertical_broke_start || [ $RETRY_COUNT -ge 2 ]; }; then
+                        VERTICAL_SKIP=1
+                    fi
                     [ $RETRY_COUNT -lt 3 ] && settle_before_reconnect
                 done
                 if ! kill -0 $FFMPEG_PID 2>/dev/null && composite_step_down; then
@@ -1408,6 +1651,17 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                         continue
                     fi
                 fi
+                if [ "$VERTICAL_SKIP" = "1" ] && kill -0 $FFMPEG_PID 2>/dev/null && [ "$CURRENT_MODE" = "normal" ]; then
+                    # Started once the 9:16 output was left out: it was the cause.
+                    echo "$VERTICAL_SIG" > "$VERTICAL_SUSPEND_FILE"
+                    log "[Vertical] The encoder would not start with the 9:16 output - running 16:9 only. Save & Apply the vertical settings to try again."
+                    record_event "vertical_suspended" "warn" "Vertical 9:16 output kept the encoder from starting - 16:9 only until the vertical settings are saved again"
+                    vertical_status suspended "The encoder would not start with the 9:16 output. Save & Apply to try again."
+                fi
+                if [ "$VERTICAL_ACTIVE" = "1" ] && [ "$CURRENT_MODE" = "normal" ] && kill -0 $FFMPEG_PID 2>/dev/null; then
+                    VERTICAL_PROVEN_SIG="$VERTICAL_SIG"
+                fi
+                VERTICAL_SKIP=0
                 STARTUP_FAIL_COUNT=0
                 echo $FFMPEG_PID > "/config/youtube_restreamer.pid"
                 log "FFmpeg started (PID: $FFMPEG_PID)"

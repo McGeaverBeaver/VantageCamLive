@@ -45,6 +45,7 @@ DOCKER_SECRETS_DIR = os.getenv("VANTAGECAM_DOCKER_SECRETS_DIR", "/run/secrets")
 SPEC = [
     ("rtsp_source", "RTSP_SOURCE", "Camera RTSP URL", "rtsp_url", "encoder"),
     ("youtube_key", "YOUTUBE_KEY", "YouTube stream key", "key", "encoder"),
+    ("youtube_vertical_key", "YOUTUBE_VERTICAL_KEY", "Vertical (9:16) stream key", "key", "encoder"),
     ("simulcast_urls", "SIMULCAST_URLS", "Simulcast URLs (with keys)", "rtmp_list", "encoder"),
     ("admin_pass", "ADMIN_PASS", "Admin WebUI / RTSP output password", "password", "immediate"),
     ("youtube_client_secret", "YOUTUBE_CLIENT_SECRET", "YouTube OAuth client secret", "token", "container"),
