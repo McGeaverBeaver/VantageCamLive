@@ -14,8 +14,10 @@ cmd/vantagecam/      the program (subcommands for now, the supervisor later)
 internal/<package>/   one package per area, each with tests
 ```
 
-Run the tests with `go test ./...` (and `GOOS=windows go vet ./...` to check the
-Windows build). Python tests still run with `python3 -m unittest discover -s tests`.
+Run the tests with `go test ./...`; the end-to-end engine test needs FFmpeg and
+a MediaMTX binary (`VCL_MEDIAMTX=/path/to/mediamtx go test ./internal/engine -run Integration`).
+Also run `GOOS=windows go vet ./...` to check the Windows build.
+Python tests still run with `python3 -m unittest discover -s tests`.
 
 ## Compatibility rule
 
@@ -34,11 +36,12 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `events.py` | `internal/events` | Done |
 | `relays.py` (MediaMTX config) | `internal/relays` | Done |
 | `rtmp_relay.py` (adds the stream key) | `internal/rtmprelay` | Done (runs in-process) |
-| `start.sh` (supervisor, ffmpeg pipelines, fallback) | `internal/engine`, `internal/encoders` | To do |
+| `start.sh` (supervisor, ffmpeg pipelines, fallback) | `internal/engine`, `internal/pipeline` | Done: direct and local-preview modes, BRB fallback, encoder priority (NVENC/AMF/Quick Sync/VAAPI/x264), GPU step-down; `vantagecam run`. Overlay managers (sponsor rotation, weather refresh) come with the overlay packages |
 | `watchdog.py` | `internal/watchdog` | To do |
 | `youtube_api.py`, `ingest_probe.py` | `internal/youtube` | To do |
 | `weather.py` (overlay + alerts) | `internal/weather`, `internal/overlay` | To do |
-| `sponsors.py`, `scenes.py`, `overlay_layout.py`, `sun_times.py` | `internal/sponsors`, `internal/scenes`, `internal/layout`, `internal/sun` | To do |
+| `overlay_layout.py` | `internal/layout` | Done |
+| `sponsors.py`, `scenes.py`, `sun_times.py` | `internal/sponsors`, `internal/scenes`, `internal/sun` | To do |
 | `lake_facts.py`, `chat_game.py` | `internal/lakefacts`, `internal/chatgame` | To do |
 | `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin`, `internal/audio` | To do |
 | `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | To do |

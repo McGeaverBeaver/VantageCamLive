@@ -24,6 +24,7 @@ var Version = "dev"
 
 const usage = `usage: vantagecam <command>
 
+  run                           run the broadcast (replaces start.sh)
   version                       print the version
   secrets status                list secrets (masked) and where each comes from
   secrets migrate               move secrets from environment variables into the store
@@ -47,6 +48,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "run":
+		return runEngine(store, stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "VantageCam Live", Version)
 		return 0

@@ -67,3 +67,13 @@ jobs:
 
       - name: Tests
         run: go test ./...
+
+      # Real FFmpeg + MediaMTX: test camera -> Go engine -> fake ingest,
+      # including camera loss (BRB card) and recovery.
+      - name: End-to-end engine test
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          curl -sSL -o /tmp/mtx.tgz https://github.com/bluenviron/mediamtx/releases/download/v1.15.0/mediamtx_v1.15.0_linux_amd64.tar.gz
+          tar -xzf /tmp/mtx.tgz -C /tmp mediamtx
+          VCL_MEDIAMTX=/tmp/mediamtx go test ./internal/engine -run Integration -v
