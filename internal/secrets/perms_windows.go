@@ -28,13 +28,14 @@ func secretsDACL() (*windows.ACL, error) {
 const daclInfo = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 
 // restrictFile locks the temporary file before any secret is written to it;
-// the rename keeps the access list.
+// the rename keeps the access list. It goes by name: the open handle has no
+// right to change the access list, the file's owner does.
 func restrictFile(f *os.File) error {
 	dacl, err := secretsDACL()
 	if err != nil {
 		return err
 	}
-	return windows.SetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, daclInfo, nil, nil, dacl, nil)
+	return windows.SetNamedSecurityInfo(f.Name(), windows.SE_FILE_OBJECT, daclInfo, nil, nil, dacl, nil)
 }
 
 // tightenPath re-applies the access list when someone loosened it.

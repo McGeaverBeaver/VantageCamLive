@@ -380,16 +380,20 @@ func (s *Server) safeAdPath(slot, mode, name string) string {
 	if !safeNameRE.MatchString(name) || strings.Contains(name, "\\") || !adExt[strings.ToLower(filepath.Ext(name))] {
 		return ""
 	}
-	p, err := filepath.Abs(filepath.Join(dir, name))
+	// Resolve the folder first, then the file inside it: on Windows the
+	// temp folder can carry a short (8.3) name that only the folder's
+	// resolution expands, and a file that does not exist yet cannot be
+	// resolved at all.
+	root, err := filepath.Abs(dir)
 	if err != nil {
 		return ""
 	}
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		p = real
-	}
-	root, _ := filepath.Abs(dir)
 	if r, err := filepath.EvalSymlinks(root); err == nil {
 		root = r
+	}
+	p := filepath.Join(root, name)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
 	}
 	if !strings.HasPrefix(p, root+string(os.PathSeparator)) {
 		return ""
