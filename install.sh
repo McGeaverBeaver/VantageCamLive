@@ -117,11 +117,11 @@ UPGRADE=0
 # Current settings (on upgrade the port question defaults to today's port).
 setting() { [ -f "$DATA_DIR/settings.env" ] && sed -n "s/^$1=//p" "$DATA_DIR/settings.env" | tail -1 | tr -d '"' || true; }
 
-port_in_use() { # true when something other than our service listens on $1
+port_in_use() { # true when something other than our service (or its MediaMTX) listens on $1
   command -v ss >/dev/null 2>&1 || return 1
   local line
   line="$(ss -Hltnp "sport = :$1" 2>/dev/null || true)"
-  [ -n "$line" ] && ! printf '%s' "$line" | grep -q '"vantagecam"'
+  [ -n "$line" ] && ! printf '%s' "$line" | grep -qE '"(vantagecam|mediamtx)"'
 }
 
 # ------------------------------------------------------------------ port
@@ -234,9 +234,16 @@ if [ -d "$WORK/mtx" ]; then
   cp -f "$WORK/mtx/LICENSE" "$APP_DIR/licenses/MediaMTX-LICENSE.txt" 2>/dev/null || true
   echo "$MTX_VERSION" >"$APP_DIR/mediamtx.version"
 fi
-# install.sh stays on the box for --uninstall.
-if [ -f "${BASH_SOURCE[0]:-}" ]; then install -m 0755 "${BASH_SOURCE[0]}" "$APP_DIR/install.sh"
-else fetch "https://raw.githubusercontent.com/${REPO}/main/install.sh" "$APP_DIR/install.sh" && chmod 0755 "$APP_DIR/install.sh" || true; fi
+# install.sh stays on the box for --uninstall. It is written to a new file
+# and renamed, because bash may still be reading this very file.
+SELF="${BASH_SOURCE[0]:-}"
+if [ -f "$SELF" ]; then
+  if ! [ "$SELF" -ef "$APP_DIR/install.sh" ]; then
+    install -m 0755 "$SELF" "$APP_DIR/install.sh.new" && mv -f "$APP_DIR/install.sh.new" "$APP_DIR/install.sh"
+  fi
+elif fetch "https://raw.githubusercontent.com/${REPO}/main/install.sh" "$APP_DIR/install.sh.new"; then
+  chmod 0755 "$APP_DIR/install.sh.new" && mv -f "$APP_DIR/install.sh.new" "$APP_DIR/install.sh"
+fi
 
 install -d -m 0750 -o "$SVC_USER" -g "$SVC_USER" "$DATA_DIR"
 
