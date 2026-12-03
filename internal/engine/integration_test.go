@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -160,6 +161,26 @@ func TestIntegration(t *testing.T) {
 	cam = camera()
 	waitFor(t, "recovery", 45*time.Second, func() bool { return mode() == "normal" && strings.Contains(logs.String(), "Switching to Normal") })
 	waitFor(t, "camera on air again", 30*time.Second, onAir)
+
+	// The watchdog's managed restart: hold 4 s, stop, relaunch after the hold
+	running, firstStart, _ := e.Encoder()
+	if !running {
+		t.Fatal("no encoder published")
+	}
+	hold := time.Now().Add(4 * time.Second).Unix()
+	_ = os.WriteFile(files.RestartHold(), []byte(strconv.FormatInt(hold, 10)), 0o644)
+	e.StopEncoder()
+	if r, _, _ := e.Encoder(); r {
+		t.Fatal("encoder still running after StopEncoder")
+	}
+	waitFor(t, "relaunch after the hold", 45*time.Second, func() bool { r, s, _ := e.Encoder(); return r && s.After(firstStart) })
+	if _, s, _ := e.Encoder(); s.Unix() < hold-1 {
+		t.Fatalf("relaunched %ds before the hold expired", hold-s.Unix())
+	}
+	if !strings.Contains(logs.String(), "managed restart") || mode() != "normal" {
+		t.Fatal("not treated as a managed restart")
+	}
+	waitFor(t, "on air after the managed restart", 30*time.Second, onAir)
 
 	ps, _ := exec.Command("ps", "-eo", "args").Output()
 	for _, secret := range []string{"itestkey-123456", "campass99"} {

@@ -2,21 +2,28 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/McGeaverBeaver/VantageCamLive/internal/engine"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/events"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/ingest"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/layout"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/notify"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/redact"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/relays"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/rtmprelay"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/watchdog"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/youtube"
 )
 
 // logger prints timestamped, redacted lines like start.sh's log().
@@ -66,6 +73,22 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 		FFprobe:     cfg.FFprobe,
 		CameraInput: func() string { return e.Facts().CameraInputURL },
 	}
+	e.Hooks.IngestDiagnosis = func() []string {
+		return ingest.Prober{}.Probe(ctx, cfg.YouTubeURL).Lines()
+	}
+	if store.Get("youtube_key") != "" {
+		// Preflight: name a blocked port or broken TLS path explicitly
+		// instead of FFmpeg's generic "I/O error". Never delays the stream.
+		go func() {
+			for _, l := range (ingest.Prober{}).Probe(ctx, cfg.YouTubeURL).Lines() {
+				logf(l)
+			}
+		}()
+	}
+	if wd := newWatchdog(store, e, dir, logf); wd != nil {
+		logf("--- Starting Self-Healing Watchdog ---")
+		go wd.Run(ctx)
+	}
 	if err := e.Run(ctx); err != nil {
 		logf("ERROR: " + err.Error())
 		return 1
@@ -73,3 +96,63 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 	logf("Shutting down...")
 	return 0
 }
+
+// YouTubeService is the API client and the snapshot cache shared with the
+// WebUI. Credentials are read on every call, so WebUI changes apply at once.
+func youTubeService(store *secrets.Store, dir string) *youtube.Service {
+	return &youtube.Service{
+		Client: &youtube.Client{Creds: func() youtube.Credentials {
+			return youtube.Credentials{ClientID: os.Getenv("YOUTUBE_CLIENT_ID"),
+				ClientSecret: store.Get("youtube_client_secret"), RefreshToken: store.Get("youtube_refresh_token")}
+		}},
+		SnapshotFile: filepath.Join(dir, "youtube_snapshot.json"),
+		MaxAge:       youtube.PollSecondsFromEnv(),
+		StreamKey:    func() string { return store.Get("youtube_key") },
+	}
+}
+
+// newWatchdog builds the watchdog when it is enabled and there is a YouTube
+// key to watch (as start.sh did).
+func newWatchdog(store *secrets.Store, e *engine.Engine, dir string, logf func(string)) *watchdog.Watchdog {
+	cfg := watchdog.ConfigFromEnv()
+	if !cfg.Enabled || store.Get("youtube_key") == "" {
+		return nil
+	}
+	return &watchdog.Watchdog{
+		Cfg:     cfg,
+		Dir:     dir,
+		API:     watchdog.ServiceAPI{Service: youTubeService(store, dir)},
+		Encoder: engineEncoder{e},
+		Discord: &notify.Discord{URL: func() string { return store.Get("discord_webhook_url") },
+			UserID: cfg.DiscordUserID, Logf: logf},
+		Events:    e.Events,
+		Logf:      logf,
+		LogFile:   filepath.Join(dir, "watchdog.log"),
+		CameraURL: func() string { return store.Get("rtsp_source") },
+		CameraProbe: func(ctx context.Context) string {
+			// Through the credential-free relay, like every other probe
+			_, err := engine.RunCapture(ctx, 15*time.Second, e.Cfg.FFprobe, "-v", "quiet", "-rtsp_transport", "tcp",
+				"-timeout", "5000000", "-i", e.Facts().CameraInputURL, "-show_entries", "stream=codec_type", "-of", "json")
+			var notFound *exec.Error
+			switch {
+			case errors.As(err, &notFound):
+				return watchdog.Unknown
+			case err != nil:
+				logf("[Watchdog] RTSP ffprobe check: UNREACHABLE - " + err.Error())
+				return watchdog.Unreachable
+			}
+			logf("[Watchdog] RTSP ffprobe check: HEALTHY - stream accessible")
+			return watchdog.Healthy
+		},
+	}
+}
+
+// engineEncoder shows the engine's broadcast encoder to the watchdog.
+type engineEncoder struct{ e *engine.Engine }
+
+func (a engineEncoder) EncoderInfo() watchdog.EncoderInfo {
+	running, started, prog := a.e.Encoder()
+	return watchdog.EncoderInfo{Running: running, Started: started, ProgressAt: prog.Updated, Frame: prog.Frame}
+}
+
+func (a engineEncoder) StopEncoder() { a.e.StopEncoder() }
