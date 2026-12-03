@@ -30,9 +30,9 @@ var ErrNotWindows = errors.New("firewall rules are only managed on Windows")
 
 // Ports are the listening ports and which optional ones to open.
 type Ports struct {
-	Admin int  // admin page (9999)
-	Audio int  // audio API (9998)
-	RTSP  int  // MediaMTX RTSP (8554)
+	Admin int // admin page (9999)
+	Audio int // audio API (9998)
+	RTSP  int // MediaMTX RTSP (8554)
 	// AudioOpen and RTSPOpen add those ports too; by default only the admin
 	// page is reachable from other machines.
 	AudioOpen bool

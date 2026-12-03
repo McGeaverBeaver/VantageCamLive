@@ -116,9 +116,9 @@ func Update(dir string, changes map[string]string) error {
 	done := map[string]bool{}
 	var out []string
 	if len(old) == 0 {
-		out = append(out, "# VantageCam Live settings. One NAME=value per line; the setup wizard",
-			"# and the admin page write this file. Secrets (keys, passwords, the",
-			"# camera address) live in secrets.json, never here.")
+		out = append(out, "# VantageCam Live settings, one NAME=value per line. The setup wizard",
+			"# writes this file; edit it by hand if you like, then restart the service.",
+			"# Secrets (keys, passwords, the camera address) live in secrets.json, never here.")
 	}
 	sc := bufio.NewScanner(bytes.NewReader(old))
 	for sc.Scan() {

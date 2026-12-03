@@ -97,6 +97,9 @@ type Store struct {
 	DockerDir string // /run/secrets, or "" for none
 	Getenv    func(string) string
 	LookupEnv func(string) (string, bool)
+	// NoGeneratedPassword leaves admin_pass empty on a fresh install, for
+	// the Windows setup wizard, which asks for one instead.
+	NoGeneratedPassword bool
 
 	mu    sync.Mutex
 	stamp string
@@ -664,7 +667,7 @@ func (s *Store) Migrate(log func(string)) (ok bool, unset []string) {
 			return false, nil
 		}
 	}
-	if s.Get("admin_pass") == "" {
+	if s.Get("admin_pass") == "" && !s.NoGeneratedPassword {
 		// Fresh install with no password anywhere: generate one rather than
 		// asking for it somewhere visible. The log says where, never what.
 		pw, err := RandomPassword()

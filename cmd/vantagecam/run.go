@@ -63,6 +63,8 @@ func runEngineCtx(ctx context.Context, store *secrets.Store, stdout io.Writer) i
 
 	// Secrets still passed as plain environment variables move into the
 	// store, then leave this process's environment so no child inherits them.
+	// The Windows setup wizard creates the admin login itself.
+	store.NoGeneratedPassword = admin.WizardDefault()
 	if ok, unset := store.Migrate(logf); ok {
 		for _, k := range unset {
 			_ = os.Unsetenv(k)
@@ -122,6 +124,9 @@ func runEngineCtx(ctx context.Context, store *secrets.Store, stdout io.Writer) i
 			logf("[Audio API] could not start: " + err.Error())
 		}
 	}()
+	if os.Getenv("UPNP_PORT_MAP") == "true" {
+		go keepPortForward(ctx, logf)
+	}
 	if wd := newWatchdog(store, e, dir, logf); wd != nil {
 		logf("--- Starting Self-Healing Watchdog ---")
 		go wd.Run(ctx)
@@ -304,6 +309,7 @@ func newAdmin(e *engine.Engine, store *secrets.Store, rel *relays.Relays, pt *pa
 		},
 		Logf:              logf,
 		BootHadYouTubeKey: store.Get("youtube_key") != "",
+		Wizard:            wizardHooks(cfg, exe),
 	}
 }
 

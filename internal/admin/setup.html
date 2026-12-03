@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VantageCam Live setup</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2129; --border: #2d333b;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --green: #3fb950;
+    --red: #f85149; --orange: #d29922; --radius: 10px;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 80px; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); margin-bottom: 18px; }
+  .steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
+  .steps button { background: var(--panel2); border: 1px solid var(--border); color: var(--muted);
+    border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+  .steps button.on { color: var(--text); border-color: var(--accent); }
+  .steps button.done { color: var(--green); border-color: var(--green); }
+  .steps button:disabled { opacity: .45; cursor: default; }
+  section.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; display: none; }
+  section.card.on { display: block; }
+  section h2 { font-size: 16px; margin-bottom: 6px; }
+  section p.lead { color: var(--muted); margin-bottom: 14px; }
+  label { display: block; font-size: 12.5px; color: var(--muted); margin: 12px 0 4px; }
+  input[type=text], input[type=password], input[type=number], select {
+    width: 100%; background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 8px 10px; font: inherit; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > * { flex: 1 1 200px; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
+  .b { display: inline-block; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 14px; font: inherit; cursor: pointer; }
+  .b:hover { border-color: var(--accent); }
+  button.primary { background: #1f6feb; border-color: #1f6feb; }
+  button.b:disabled { opacity: .5; cursor: default; }
+  .nav { display: flex; justify-content: space-between; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .msg { margin-top: 10px; font-size: 13px; min-height: 1em; }
+  .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: var(--orange); } .muted { color: var(--muted); }
+  .list { margin-top: 10px; display: grid; gap: 8px; }
+  .item { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; }
+  .item.sel { border-color: var(--accent); }
+  .item small { color: var(--muted); display: block; }
+  .choice { display: grid; gap: 8px; margin-top: 8px; }
+  .choice label.opt { display: flex; gap: 10px; align-items: flex-start; margin: 0; color: var(--text);
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; font-size: 14px; }
+  .choice label.opt small { display: block; color: var(--muted); font-size: 12.5px; }
+  .check { display: flex; gap: 8px; align-items: center; margin-top: 10px; color: var(--text); font-size: 14px; }
+  .check input { width: auto; }
+  img.snap { max-width: 100%; border-radius: 8px; margin-top: 12px; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .note { background: var(--panel2); border-left: 3px solid var(--orange); padding: 10px 12px; border-radius: 6px; margin-top: 12px; font-size: 13px; }
+  .note.info { border-left-color: var(--accent); }
+  code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+  ul.sum { list-style: none; margin-top: 10px; }
+  ul.sum li { padding: 5px 0; border-bottom: 1px solid var(--border); }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--muted); border-top-color: transparent;
+    border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -2px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>VantageCam <span>Live</span> setup</h1>
+  <p class="sub" id="subtitle">A few steps to get your camera live on YouTube. You can change everything later in the admin page.</p>
+  <div class="steps" id="steps"></div>
+
+  <!-- 0 login -->
+  <section class="card" data-step="Login">
+    <h2>Admin login</h2>
+    <p class="lead" id="loginLead">This login protects the admin page. You will use it every time you open VantageCam Live.</p>
+    <div class="row">
+      <div><label for="user">User name</label><input type="text" id="user" autocomplete="username"></div>
+    </div>
+    <div class="row">
+      <div><label for="pass1">Password</label><input type="password" id="pass1" autocomplete="new-password"></div>
+      <div><label for="pass2">Repeat password</label><input type="password" id="pass2" autocomplete="new-password"></div>
+    </div>
+    <div class="msg" id="loginMsg"></div>
+    <div class="nav"><span></span><button class="b primary" id="loginNext">Save login and continue</button></div>
+  </section>
+
+  <!-- 1 camera -->
+  <section class="card" data-step="Camera">
+    <h2>Camera</h2>
+    <p class="lead">Find the camera on your network, or type its RTSP address. The address (with its password) is kept in the protected secrets file.</p>
+    <div class="btns"><button class="b" id="scanBtn">Search the network for cameras</button><span class="msg" id="scanMsg"></span></div>
+    <div class="list" id="camList"></div>
+    <div id="onvifBox" style="display:none">
+      <div class="row">
+        <div><label for="camUser">Camera user name</label><input type="text" id="camUser" value="admin" autocomplete="off"></div>
+        <div><label for="camPass">Camera password</label><input type="password" id="camPass" autocomplete="off"></div>
+      </div>
+      <div class="btns"><button class="b" id="onvifBtn">Get the camera's streams</button><span class="msg" id="onvifMsg"></span></div>
+      <div class="list" id="profList"></div>
+    </div>
+    <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">No camera found? Fill in the address from the camera's brand</summary>
+      <div class="row">
+        <div><label for="brand">Brand</label><select id="brand"></select></div>
+        <div><label for="tIP">Camera IP address</label><input type="text" id="tIP" placeholder="192.168.1.64"></div>
+        <div><label for="tPort">RTSP port</label><input type="number" id="tPort" value="554"></div>
+      </div>
+      <div class="btns"><button class="b" id="tplBtn">Fill in the address</button></div>
+    </details>
+    <label for="rtsp">Camera RTSP address</label>
+    <input type="password" id="rtsp" placeholder="rtsp://user:password@192.168.1.64:554/..." autocomplete="off">
+    <div class="check"><input type="checkbox" id="showRtsp"><label for="showRtsp" style="margin:0">Show the address</label></div>
+    <div class="btns"><button class="b" id="camTestBtn">Test the camera</button><span class="msg" id="camMsg"></span></div>
+    <div id="camOut"></div>
+    <div class="nav"><button class="b back">Back</button><button class="b primary next">Next</button></div>
+  </section>
+
+  <!-- 2 youtube -->
+  <section class="card" data-step="YouTube">
+    <h2>YouTube</h2>
+    <p class="lead">Copy the stream key from YouTube Studio (Go live, Stream, Stream key). It is stored in the protected secrets file.</p>
+    <label for="ytKey">Stream key</label>
+    <input type="password" id="ytKey" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off">
+    <div class="muted" id="ytHave" style="font-size:12.5px;margin-top:4px"></div>
+    <div class="row">
+      <div><label for="res">Picture size</label>
+        <select id="res">
+          <option value="1280x720">720p (1280 x 720)</option>
+          <option value="1920x1080">1080p (1920 x 1080)</option>
+          <option value="2560x1440">1440p (2560 x 1440)</option>
+          <option value="3840x2160">4K (3840 x 2160)</option>
+        </select></div>
+      <div><label for="fps">Frame rate</label>
+        <select id="fps"><option value="30">30 fps</option><option value="25">25 fps</option><option value="60">60 fps</option></select></div>
+      <div><label for="bitrate">Bitrate cap</label><input type="text" id="bitrate"></div>
+    </div>
+    <div class="note info" id="uploadNote"></div>
+    <div class="btns"><button class="b" id="ingestBtn">Check the connection to YouTube</button><span class="msg" id="ingestMsg"></span></div>
+    <div class="nav"><button class="b back">Back</button><button class="b primary next">Next</button></div>
+  </section>
+
+  <!-- 3 encoder -->
+  <section class="card" data-step="Encoder">
+    <h2>Encoder</h2>
+    <p class="lead">VantageCam Live test-encodes a few seconds on each encoder at your picture size, then uses the best one that works: a dedicated graphics card first, then Intel Quick Sync, then the CPU.</p>
+    <div class="btns"><button class="b" id="encBtn">Test the encoders</button><span class="msg" id="encMsg"></span></div>
+    <div id="encOut"></div>
+    <label for="encPrio">Encoder order</label>
+    <input type="text" id="encPrio" placeholder="auto">
+    <div class="nav"><button class="b back">Back</button><button class="b primary next">Next</button></div>
+  </section>
+
+  <!-- 4 network -->
+  <section class="card" data-step="Network">
+    <h2>Who can open the admin page</h2>
+    <p class="lead">The stream to YouTube works with any choice. This only decides where the admin page can be opened from.</p>
+    <div class="choice" id="netChoice">
+      <label class="opt"><input type="radio" name="net" value="local"><span>This PC only <small>Safest. No firewall rule is added.</small></span></label>
+      <label class="opt"><input type="radio" name="net" value="lan"><span>My home network <small>Phones and laptops on your network can open it. One firewall rule, limited to your local network.</small></span></label>
+      <label class="opt"><input type="radio" name="net" value="internet"><span>The internet <small>Reachable from anywhere. Needs a port forward on your router.</small></span></label>
+    </div>
+    <div id="netExtra"></div>
+    <div id="lanOpts" style="display:none">
+      <label for="bindIP">Listen on</label><select id="bindIP"></select>
+      <div class="check"><input type="checkbox" id="openAudio"><label for="openAudio" style="margin:0">Also allow the audio API (port 9998) from other devices</label></div>
+      <div class="check"><input type="checkbox" id="openRtsp"><label for="openRtsp" style="margin:0">Also allow the camera relay (RTSP port 8554) from other devices</label></div>
+    </div>
+    <div id="inetOpts" style="display:none">
+      <div class="note">The admin page uses plain HTTP, so on the internet your password is not encrypted on the way. A VPN such as Tailscale or WireGuard with <b>My home network</b> is the safer way to reach it from outside.</div>
+      <div class="btns"><button class="b" id="upnpCheck">Look for the router</button><button class="b" id="upnpMap" disabled>Forward the port on the router</button><span class="msg" id="upnpMsg"></span></div>
+      <div class="check"><input type="checkbox" id="upnpKeep"><label for="upnpKeep" style="margin:0">Renew the port forward when VantageCam Live starts</label></div>
+    </div>
+    <div class="nav"><button class="b back">Back</button><button class="b primary next">Next</button></div>
+  </section>
+
+  <!-- 5 extras -->
+  <section class="card" data-step="Extras">
+    <h2>Location and extras</h2>
+    <p class="lead">The location drives the weather overlay and switching to the night picture at sunset. Keys are optional and can be added later.</p>
+    <div class="row">
+      <div><label for="place">Town or place</label><input type="text" id="place" placeholder="Barrie, ON"></div>
+      <div style="flex:0 0 auto;align-self:flex-end"><button class="b" id="placeBtn">Find</button></div>
+    </div>
+    <div class="list" id="placeList"></div>
+    <div class="msg" id="placeMsg"></div>
+    <div class="check"><input type="checkbox" id="weatherOn" checked><label for="weatherOn" style="margin:0">Weather overlay and weather alerts</label></div>
+    <div class="check"><input type="checkbox" id="brbOn" checked><label for="brbOn" style="margin:0">Show the "We'll Be Right Back" screen when the camera drops</label></div>
+    <div class="check"><input type="checkbox" id="wdOn" checked><label for="wdOn" style="margin:0">Watchdog: check the stream and restart it when YouTube stops receiving</label></div>
+    <div class="check"><input type="checkbox" id="sunOn" checked><label for="sunOn" style="margin:0">Day/night from sunrise and sunset (otherwise 6 AM to 8 PM)</label></div>
+    <label for="gemini">Google Gemini API key (Lake Facts, optional)</label>
+    <input type="password" id="gemini" autocomplete="off" placeholder="leave empty to skip">
+    <label for="discord">Discord webhook URL (alerts, optional)</label>
+    <input type="password" id="discord" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
+    <div class="nav"><button class="b back">Back</button><button class="b primary next">Next</button></div>
+  </section>
+
+  <!-- 6 finish -->
+  <section class="card" data-step="Finish">
+    <h2>Ready</h2>
+    <p class="lead">Check the summary, then save. VantageCam Live restarts to use the new settings.</p>
+    <ul class="sum" id="summary"></ul>
+    <div class="btns"><button class="b primary" id="saveBtn">Save and start streaming</button><span class="msg" id="saveMsg"></span></div>
+    <div id="saveOut"></div>
+    <div class="nav"><button class="b back">Back</button><a class="b" href="/" style="text-decoration:none;color:var(--text)" id="toAdmin">Open the admin page</a></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let AUTH = null;          // set after the login is created in this page
+  let ST = {};              // /api/setup/state
+  const W = { net: 'local', lat: '', lon: '', tz: '', place: '', encoder: '' };
+  const sections = [...document.querySelectorAll('section.card')];
+  let cur = 0;
+
+  async function api(path, body, method) {
+    const opt = { method: method || (body === undefined ? 'GET' : 'POST'), headers: {}, credentials: 'same-origin' };
+    if (AUTH) opt.headers['Authorization'] = AUTH;
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    const r = await fetch(path, opt);
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    if (!r.ok && j.ok === undefined) j.ok = false;
+    j._status = r.status;
+    return j;
+  }
+  const busy = (el, text) => { el.className = 'msg muted'; el.innerHTML = '<span class="spin"></span> ' + esc(text); };
+  const say = (el, cls, text) => { el.className = 'msg ' + cls; el.textContent = text; };
+
+  function renderSteps() {
+    const s = $('steps'); s.innerHTML = '';
+    sections.forEach((sec, i) => {
+      const b = document.createElement('button');
+      b.textContent = (i + 1) + '. ' + sec.dataset.step;
+      if (i === cur) b.className = 'on'; else if (i < cur) b.className = 'done';
+      b.disabled = ST.first_run && i > 0;
+      b.onclick = () => go(i);
+      s.appendChild(b);
+    });
+    sections.forEach((sec, i) => sec.classList.toggle('on', i === cur));
+  }
+  function go(i) {
+    cur = Math.max(0, Math.min(sections.length - 1, i));
+    if (sections[cur].dataset.step === 'Finish') summary();
+    renderSteps(); window.scrollTo(0, 0);
+  }
+  document.querySelectorAll('.next').forEach(b => b.onclick = () => go(cur + 1));
+  document.querySelectorAll('.back').forEach(b => b.onclick = () => go(cur - 1));
+
+  // ---------------- login
+  $('loginNext').onclick = async () => {
+    const user = $('user').value.trim(), p1 = $('pass1').value, p2 = $('pass2').value;
+    const msg = $('loginMsg');
+    if (!ST.first_run && !p1 && !p2) { go(1); return; }
+    if (p1 !== p2) return say(msg, 'bad', 'The two passwords differ.');
+    if (p1.length < (ST.min_password || 10)) return say(msg, 'bad', 'Use at least ' + (ST.min_password || 10) + ' characters.');
+    busy(msg, 'Saving...');
+    const r = await api('/api/setup/password', { user, password: p1 });
+    if (!r.ok) return say(msg, 'bad', r.message || r.error || 'Not saved');
+    AUTH = 'Basic ' + btoa(unescape(encodeURIComponent(r.user + ':' + p1)));
+    say(msg, 'ok', 'Login saved.');
+    await load();
+    go(1);
+  };
+
+  // ---------------- camera
+  let picked = null;
+  $('scanBtn').onclick = async () => {
+    busy($('scanMsg'), 'Searching for 3 seconds...');
+    const r = await api('/api/setup/onvif/scan', {});
+    const list = $('camList'); list.innerHTML = '';
+    if (!r.ok) return say($('scanMsg'), 'bad', r.message || 'Search failed');
+    if (!r.cameras.length) return say($('scanMsg'), 'warn', 'No ONVIF camera answered. Turn on ONVIF in the camera settings, or fill in the address below.');
+    say($('scanMsg'), 'ok', r.cameras.length + ' camera(s) found');
+    r.cameras.forEach(c => {
+      const d = document.createElement('div'); d.className = 'item';
+      d.innerHTML = '<b>' + esc(c.name || c.hardware || 'Camera') + '</b> ' + esc(c.address) + '<small>' + esc(c.hardware || '') + '</small>';
+      d.onclick = () => { [...list.children].forEach(x => x.classList.remove('sel')); d.classList.add('sel'); picked = c; $('onvifBox').style.display = ''; $('tIP').value = c.address; $('camPass').focus(); };
+      list.appendChild(d);
+    });
+  };
+  $('onvifBtn').onclick = async () => {
+    if (!picked) return;
+    busy($('onvifMsg'), 'Logging in to the camera...');
+    const r = await api('/api/setup/onvif/streams', { xaddr: picked.xaddrs[0], user: $('camUser').value, password: $('camPass').value });
+    const list = $('profList'); list.innerHTML = '';
+    if (!r.ok) return say($('onvifMsg'), 'bad', r.message || 'Failed');
+    const dev = r.device || {};
+    say($('onvifMsg'), 'ok', ((dev.manufacturer || '') + ' ' + (dev.model || '')).trim() + ': pick a stream (the biggest is usually best)');
+    r.profiles.forEach((p, i) => {
+      const d = document.createElement('div'); d.className = 'item' + (i === 0 ? ' sel' : '');
+      d.innerHTML = '<b>' + esc(p.name || p.token) + '</b> ' + esc(p.width + ' x ' + p.height) + (p.fps ? ' at ' + esc(p.fps) + ' fps' : '') + ' <small>' + esc(p.encoding || '') + '</small>';
+      d.onclick = () => { [...list.children].forEach(x => x.classList.remove('sel')); d.classList.add('sel'); $('rtsp').value = p.rtsp; };
+      list.appendChild(d);
+    });
+    $('rtsp').value = r.profiles[0].rtsp;
+  };
+  $('tplBtn').onclick = () => {
+    const t = (ST.templates || [])[$('brand').value]; if (!t) return;
+    const ip = $('tIP').value.trim(); if (!ip) { $('tIP').focus(); return; }
+    const enc = encodeURIComponent;
+    let u = t.main.replace('{ip}', ip).replace('{port}', $('tPort').value || '554')
+      .replace('{user}', enc($('camUser').value || 'admin')).replace('{pass}', enc($('camPass').value || ''));
+    $('rtsp').value = u;
+  };
+  $('showRtsp').onchange = () => { $('rtsp').type = $('showRtsp').checked ? 'text' : 'password'; };
+  $('camTestBtn').onclick = async () => {
+    busy($('camMsg'), 'Opening the camera (up to 20 seconds)...');
+    $('camOut').innerHTML = '';
+    const r = await api('/api/setup/camera/test', { url: $('rtsp').value.trim() });
+    if (!r.ok) return say($('camMsg'), 'bad', r.error || r.message || 'The camera did not answer');
+    say($('camMsg'), 'ok', 'Camera works: ' + (r.codec || '').toUpperCase() + ' ' + r.width + ' x ' + r.height + (r.fps ? ' at ' + r.fps + ' fps' : '') + (r.audio ? ', with sound' : ', no sound'));
+    if (r.snapshot) $('camOut').innerHTML = '<img class="snap" alt="Camera picture" src="' + r.snapshot + '">';
+  };
+
+  // ---------------- youtube
+  const bitrateFor = (w, fps) => {
+    const base = w >= 3840 ? 20000 : w >= 2560 ? 9000 : w >= 1920 ? 6000 : 4000;
+    return Math.round(base * (fps >= 50 ? 1.5 : 1)) + 'k';
+  };
+  function uploadNote() {
+    const k = parseInt($('bitrate').value) || 0;
+    $('uploadNote').textContent = 'Your internet upload needs about ' + Math.ceil(k * 1.3 / 1000) + ' Mbps to spare for this. Run a speed test if you are not sure.';
+  }
+  function resChanged() {
+    const [w] = $('res').value.split('x').map(Number);
+    $('bitrate').value = bitrateFor(w, +$('fps').value); uploadNote();
+  }
+  $('res').onchange = resChanged; $('fps').onchange = resChanged; $('bitrate').oninput = uploadNote;
+  $('ingestBtn').onclick = async () => {
+    busy($('ingestMsg'), 'Checking...');
+    const r = await api('/api/ingest/check', {});
+    if (r._status >= 400) return say($('ingestMsg'), 'bad', r.error || 'Check failed');
+    if (r.verdict === 'ok') return say($('ingestMsg'), 'ok', 'YouTube is reachable from this PC' + (r.connected_via ? ' (' + r.connected_via + ')' : '') + '.');
+    say($('ingestMsg'), 'bad', (r.hint || r.error || 'YouTube is not reachable') + (r.verdict ? ' [' + r.verdict + ']' : ''));
+  };
+
+  // ---------------- encoder
+  $('encBtn').onclick = async () => {
+    const [w, h] = $('res').value.split('x').map(Number);
+    busy($('encMsg'), 'Testing each encoder at ' + w + ' x ' + h + ' (up to a minute)...');
+    $('encOut').innerHTML = '';
+    const r = await api('/api/setup/encoders', { width: w, height: h, fps: +$('fps').value });
+    if (!r.ok) return say($('encMsg'), 'bad', r.message || 'Test failed');
+    let html = '';
+    if (r.gpus && r.gpus.length) html += '<p class="muted" style="margin-top:10px">Graphics: ' + r.gpus.map(g => esc(g.name) + (g.driver ? ' (driver ' + esc(g.driver) + ')' : '')).join(', ') + '</p>';
+    html += '<table><tr><th>Encoder</th><th>Result</th><th>Speed</th></tr>';
+    r.results.forEach(x => {
+      const res = x.ok ? (x.realtime ? '<span class="ok">Works</span>' : '<span class="warn">Works, too slow for this size</span>') : '<span class="bad">Not available</span>';
+      html += '<tr><td>' + esc(x.label) + '</td><td>' + res + (x.ok ? '' : ' <small class="muted">' + esc(x.error || '') + '</small>') + '</td><td>' + (x.ok ? esc(x.speed) + 'x' : '') + '</td></tr>';
+    });
+    html += '</table>';
+    const best = r.results.find(x => x.ok);
+    if (best && !best.realtime) html += '<div class="note">The best encoder cannot keep up at this size. Pick a smaller picture size in the YouTube step.</div>';
+    $('encOut').innerHTML = html;
+    $('encPrio').value = r.recommended;
+    say($('encMsg'), 'ok', 'Done. Recommended order filled in below.');
+  };
+
+  // ---------------- network
+  function netChanged() {
+    W.net = (document.querySelector('input[name=net]:checked') || {}).value || 'local';
+    $('lanOpts').style.display = W.net === 'local' ? 'none' : '';
+    $('inetOpts').style.display = W.net === 'internet' ? '' : 'none';
+    let extra = '';
+    if (W.net !== 'local' && ST.public_network) extra += '<div class="note">Windows marks your network as <b>Public</b>, so the home-network rule will not apply. Set it to Private in Windows Settings, Network and internet, your connection, Network profile type.</div>';
+    if (W.net !== 'local' && ST.can_firewall === false) extra += '<div class="note info">Firewall rules are only managed on Windows.</div>';
+    $('netExtra').innerHTML = extra;
+  }
+  document.querySelectorAll('input[name=net]').forEach(r => r.onchange = netChanged);
+  $('upnpCheck').onclick = async () => {
+    busy($('upnpMsg'), 'Looking for the router...');
+    const r = await api('/api/setup/upnp', { action: 'check' });
+    if (!r.found) { $('upnpMap').disabled = true; return say($('upnpMsg'), 'bad', r.message); }
+    $('upnpMap').disabled = false;
+    if (r.behind_second_nat) return say($('upnpMsg'), 'warn', 'Found ' + (r.router || 'the router') + ', but its internet address (' + r.external_ip + ') is itself private: your provider or a second router sits in front, so a port forward cannot reach this PC. Use a VPN instead.');
+    say($('upnpMsg'), 'ok', 'Found ' + (r.router || 'the router') + '. Internet address: ' + (r.external_ip || 'unknown'));
+  };
+  $('upnpMap').onclick = async () => {
+    busy($('upnpMsg'), 'Asking the router...');
+    const r = await api('/api/setup/upnp', { action: 'map' });
+    if (!r.ok) return say($('upnpMsg'), 'bad', r.message || 'The router refused');
+    $('upnpKeep').checked = true;
+    say($('upnpMsg'), 'ok', r.message + '. Test it from a phone on mobile data: http://' + (r.external_ip || 'your-ip') + ':' + r.port);
+  };
+
+  // ---------------- extras
+  $('placeBtn').onclick = async () => {
+    busy($('placeMsg'), 'Searching...');
+    const r = await api('/api/setup/geocode?q=' + encodeURIComponent($('place').value));
+    const list = $('placeList'); list.innerHTML = '';
+    if (!r.ok) return say($('placeMsg'), 'bad', r.message || 'Search failed');
+    if (!r.places.length) return say($('placeMsg'), 'warn', 'No place found. Try the nearest town.');
+    say($('placeMsg'), 'muted', 'Pick one:');
+    r.places.forEach(p => {
+      const d = document.createElement('div'); d.className = 'item';
+      d.innerHTML = '<b>' + esc(p.name) + '</b><small>' + p.lat.toFixed(4) + ', ' + p.lon.toFixed(4) + ' - ' + esc(p.timezone) + '</small>';
+      d.onclick = () => {
+        [...list.children].forEach(x => x.classList.remove('sel')); d.classList.add('sel');
+        W.place = p.name.split(',').slice(0, 2).join(',').trim(); W.lat = p.lat.toFixed(4); W.lon = p.lon.toFixed(4); W.tz = p.timezone;
+        W.country = (p.country_code || '').toUpperCase();
+        say($('placeMsg'), 'ok', 'Location: ' + p.name);
+      };
+      list.appendChild(d);
+    });
+  };
+
+  // ---------------- finish
+  function collect() {
+    const [w, h] = $('res').value.split('x');
+    const settings = {
+      YOUTUBE_WIDTH: w, YOUTUBE_HEIGHT: h, VIDEO_FPS: $('fps').value, YOUTUBE_BITRATE: $('bitrate').value.trim(),
+      ENCODER_PRIORITY: $('encPrio').value.trim() || 'auto',
+      WEATHER_ENABLED: String($('weatherOn').checked), FALLBACK_ENABLED: String($('brbOn').checked),
+      WATCHDOG_ENABLED: String($('wdOn').checked), DAY_NIGHT_MODE: $('sunOn').checked ? 'sun' : 'clock',
+    };
+    if (W.lat) Object.assign(settings, { WEATHER_LOCATION: W.place, WEATHER_LAT: W.lat, WEATHER_LON: W.lon, WEATHER_TIMEZONE: W.tz });
+    if (W.country === 'CA' || W.country === 'US') settings.ALERT_COUNTRY = W.country;
+    if (W.net === 'internet') settings.UPNP_PORT_MAP = String($('upnpKeep').checked);
+    const secrets = { rtsp_source: $('rtsp').value.trim(), youtube_key: $('ytKey').value.trim(),
+      gemini_api_key: $('gemini').value.trim(), discord_webhook_url: $('discord').value.trim() };
+    const network = { mode: W.net, bind_ip: $('bindIP').value === '0.0.0.0' ? '' : $('bindIP').value,
+      open_audio: $('openAudio').checked, open_rtsp: $('openRtsp').checked };
+    return { settings, secrets, network, complete: true };
+  }
+  function summary() {
+    const c = collect(), s = c.settings;
+    const has = (k, v) => v ? 'new value entered' : (ST.secrets && ST.secrets[k] ? 'unchanged (already set)' : '<span class="warn">not set</span>');
+    const rows = [
+      ['Camera', has('rtsp_source', c.secrets.rtsp_source)],
+      ['YouTube stream key', has('youtube_key', c.secrets.youtube_key)],
+      ['Picture', esc(s.YOUTUBE_WIDTH + ' x ' + s.YOUTUBE_HEIGHT + ' at ' + s.VIDEO_FPS + ' fps, cap ' + s.YOUTUBE_BITRATE)],
+      ['Encoders', esc(s.ENCODER_PRIORITY)],
+      ['Admin page', { local: 'This PC only', lan: 'Home network', internet: 'Internet' }[c.network.mode]],
+      ['Location', W.lat ? esc(W.place) : 'unchanged'],
+      ['BRB screen / watchdog / weather', [s.FALLBACK_ENABLED, s.WATCHDOG_ENABLED, s.WEATHER_ENABLED].map(v => v === 'true' ? 'on' : 'off').join(' / ')],
+    ];
+    $('summary').innerHTML = rows.map(r => '<li><span class="muted">' + r[0] + ':</span> ' + r[1] + '</li>').join('');
+  }
+  $('saveBtn').onclick = async () => {
+    busy($('saveMsg'), 'Saving...');
+    const r = await api('/api/setup/apply', collect());
+    if (!r.ok) return say($('saveMsg'), 'bad', r.message || 'Not saved');
+    $('saveOut').innerHTML = '<ul class="sum">' + (r.messages || []).map(m => '<li>' + esc(m) + '</li>').join('') + '</ul>';
+    if (!r.can_restart) return say($('saveMsg'), 'warn', 'Saved. Restart VantageCam Live to use the new settings.');
+    busy($('saveMsg'), 'Saved. Restarting VantageCam Live...');
+    await api('/api/setup/restart', {});
+    const port = location.port, wantLocal = collect().network.mode === 'local';
+    let tries = 0;
+    const wait = async () => {
+      tries++;
+      try { const h = await fetch('/api/health', { cache: 'no-store' }); if (h.ok && tries > 3) { say($('saveMsg'), 'ok', 'Restarted. Your stream starts in a minute; open the admin page to watch it.'); return; } } catch (e) {}
+      if (tries > 60) return say($('saveMsg'), 'warn', 'Still restarting. Open the admin page in a minute.');
+      setTimeout(wait, 1500);
+    };
+    setTimeout(wait, 2000);
+  };
+
+  // ---------------- load
+  async function load() {
+    ST = await api('/api/setup/state');
+    $('user').value = ST.user || 'cam_admin';
+    if (ST.first_run) {
+      $('loginLead').textContent = 'First, create the login that protects the admin page (at least ' + (ST.min_password || 10) + ' characters). You will use it every time you open VantageCam Live.';
+      renderSteps(); return;
+    }
+    $('loginLead').textContent = 'You are logged in as ' + (ST.user || '') + '. Leave the password empty to keep it, or type a new one.';
+    $('loginNext').textContent = 'Continue';
+    const sel = $('brand'); sel.innerHTML = '';
+    (ST.templates || []).forEach((t, i) => { const o = document.createElement('option'); o.value = i; o.textContent = t.brand; sel.appendChild(o); });
+    if (ST.secrets && ST.secrets.rtsp_source) $('rtsp').placeholder = 'Saved: ' + ST.camera + ' (leave empty to keep)';
+    if (ST.secrets && ST.secrets.youtube_key) $('ytHave').textContent = 'A key is already saved. Leave this empty to keep it.';
+    const res = (ST.width || 2560) + 'x' + (ST.height || 1440);
+    if ([...$('res').options].some(o => o.value === res)) $('res').value = res;
+    if ([...$('fps').options].some(o => o.value === String(ST.fps))) $('fps').value = String(ST.fps);
+    const e = ST.effective || {};
+    $('bitrate').value = e.YOUTUBE_BITRATE || bitrateFor(+$('res').value.split('x')[0], +$('fps').value);
+    uploadNote();
+    $('encPrio').value = ST.encoder || 'auto';
+    W.net = e.FIREWALL_MODE || (ST.admin_bind === '127.0.0.1' ? 'local' : 'lan');
+    const radio = document.querySelector('input[name=net][value=' + W.net + ']'); if (radio) radio.checked = true;
+    const b = $('bindIP'); b.innerHTML = '<option value="0.0.0.0">All network adapters</option>';
+    (ST.interfaces || []).forEach(i => i.addrs.forEach(a => { const o = document.createElement('option'); o.value = a; o.textContent = a + ' (' + i.name + ')'; b.appendChild(o); }));
+    if (e.ADMIN_BIND && [...b.options].some(o => o.value === e.ADMIN_BIND)) b.value = e.ADMIN_BIND;
+    $('openAudio').checked = e.FIREWALL_OPEN_AUDIO === 'true';
+    $('openRtsp').checked = e.FIREWALL_OPEN_RTSP === 'true';
+    $('upnpKeep').checked = (ST.saved || {}).UPNP_PORT_MAP === 'true';
+    if (e.WEATHER_LOCATION) $('place').value = e.WEATHER_LOCATION;
+    $('weatherOn').checked = e.WEATHER_ENABLED !== 'false';
+    $('brbOn').checked = e.FALLBACK_ENABLED !== 'false';
+    $('wdOn').checked = e.WATCHDOG_ENABLED ? e.WATCHDOG_ENABLED === 'true' : true;
+    $('sunOn').checked = e.DAY_NIGHT_MODE !== 'clock';
+    if (ST.secrets && ST.secrets.gemini_api_key) $('gemini').placeholder = 'Saved (leave empty to keep)';
+    if (ST.secrets && ST.secrets.discord_webhook_url) $('discord').placeholder = 'Saved (leave empty to keep)';
+    if (ST.completed) $('subtitle').textContent = 'Setup was finished before. Change anything and save again.';
+    netChanged(); renderSteps();
+  }
+  load().then(renderSteps);
+})();
+</script>
+</body>
+</html>

@@ -32,6 +32,16 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, obj{"status": "ok"}, 200)
 		return
 	}
+	if isSetupPath(path) {
+		s.handleSetup(w, r)
+		return
+	}
+	if (path == "/" || path == "/index.html") && s.Wizard.Enabled && !s.PasswordUsable() && localRequest(r) {
+		// First start on Windows: the wizard creates the login.
+		w.Header().Set("Location", "/setup")
+		sendBytes(w, nil, "text/plain", 302, "")
+		return
+	}
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -417,6 +427,10 @@ func (s *Server) listAds() obj {
 // ---------------------------------------------------------------- POST
 
 func (s *Server) routePost(w http.ResponseWriter, r *http.Request) {
+	if isSetupPath(r.URL.Path) {
+		s.handleSetup(w, r)
+		return
+	}
 	if !s.checkAuth(w, r) {
 		return
 	}

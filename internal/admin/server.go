@@ -174,6 +174,13 @@ type Server struct {
 	// BootHadYouTubeKey decides direct vs MediaMTX mode, fixed at boot.
 	BootHadYouTubeKey bool
 
+	// Setup wizard (Windows install; see setup.go).
+	Wizard WizardHooks
+
+	userMu   sync.RWMutex
+	userName string // set by the wizard; Cfg.User otherwise
+	lockout  loginLimiter
+
 	initOnce  sync.Once
 	ctx       context.Context
 	preview   *Preview
@@ -329,6 +336,23 @@ func sendJSON(w http.ResponseWriter, v any, status int) {
 	_, _ = io.WriteString(w, body)
 }
 
+// sendRaw is sendJSON without the credential masking, for the few answers
+// that must hand the operator's own camera address back to the wizard.
+func sendRaw(w http.ResponseWriter, v any, status int) {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	body := strings.TrimSuffix(buf.String(), "\n")
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	h.Set("Cache-Control", "no-store")
+	securityHeaders(h)
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
 func sendBytes(w http.ResponseWriter, data []byte, ctype string, status int, cache string) {
 	h := w.Header()
 	h.Set("Content-Type", ctype)
@@ -367,15 +391,26 @@ func (s *Server) checkAuth(w http.ResponseWriter, r *http.Request) bool {
 		sendBytes(w, []byte(lockedPage), "text/html; charset=utf-8", 503, "")
 		return false
 	}
+	ip := remoteIP(r)
+	if wait := s.lockout.blocked(ip, s.now()); wait > 0 {
+		h := w.Header()
+		h.Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		sendJSON(w, obj{"error": "too many failed logins - try again later"}, 429)
+		return false
+	}
 	if hdr := r.Header.Get("Authorization"); strings.HasPrefix(hdr, "Basic ") {
+		good := false
 		if dec, err := base64.StdEncoding.DecodeString(hdr[6:]); err == nil {
 			user, pass, _ := strings.Cut(string(dec), ":")
-			userOK := subtle.ConstantTimeCompare([]byte(user), []byte(s.Cfg.User)) == 1
+			userOK := subtle.ConstantTimeCompare([]byte(user), []byte(s.adminUser())) == 1
 			passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(s.secret("admin_pass"))) == 1
-			if userOK && passOK {
-				return true
-			}
+			good = userOK && passOK
 		}
+		if good {
+			s.lockout.ok(ip)
+			return true
+		}
+		s.lockout.fail(ip, s.now())
 	}
 	h := w.Header()
 	h.Set("WWW-Authenticate", `Basic realm="VantageCam Admin"`)

@@ -48,7 +48,7 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin` (`audio.go` is the audio API), `webui.go` (page built into the binary; `/admin_ui.html` still wins when present) | Done: every route, same JSON (checked side by side against the Python server on one config folder), preview FFmpeg and MJPEG stream, bus stills, uploads, secrets. Still to do: CPU, memory and load figures on Windows (Linux reads `/proc`) |
 | `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | Done: same files (`scene_schedule.json`, `presence_rules.json`, `presence_runtime.json`, `ha_state.json`, `ha_status.json`), same MQTT topics, discovery and node id; HA websocket with REST polling fallback; all supervised inside `vantagecam run` |
 | Vertical 9:16 stream (`start.sh` "VERTICAL 9:16", `vertical_stream.py`, vertical relay in `relays.py`, two-room chat in `chat_game.py`) | `internal/pipeline`, `internal/engine`, `internal/relays`, `internal/secrets`, `internal/vertical` | Partly done: settings and status files, `youtube_vertical_key`, `/api/vertical`, snapshot `live_broadcasts`, main broadcast picked by our key's stream, two-room chat game. Still to do: the 9:16 encoder branch, vertical relay path and destination, watchdog keeping every live broadcast public ([issue #13](https://github.com/McGeaverBeaver/VantageCamLive/issues/13)) |
-| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `internal/winfw`, `internal/settings`, `internal/logfile`, `cmd/vantagecam` (`service`, `firewall`, `window`, `tray`), `installer/` | In progress: service (auto start, restarts itself, logs to `vantagecam.log`), firewall rule group, `settings.env`, app window (WebView2) and tray are done. Still to do: setup wizard, installer, Windows CI build |
+| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `internal/winfw`, `internal/settings`, `internal/logfile`, `internal/setup`, `internal/admin/setup.go` + `setup.html`, `cmd/vantagecam` (`service`, `firewall`, `window`, `tray`), `installer/` | In progress: service (auto start, restarts itself, logs to `vantagecam.log`), firewall rule group, `settings.env`, app window (WebView2), tray, setup wizard at `/setup` (login, ONVIF camera search and stream lookup, brand templates, camera test with a snapshot, YouTube reachability, encoder speed test, network choice with firewall rules and UPnP port forward, place search for weather and sunrise, keys), failed-login lockout. Still to do: installer, Windows CI build |
 | Docker image on the Go build | `Dockerfile` | Last step |
 
 ## Windows notes
@@ -64,5 +64,12 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
   the audio API on 127.0.0.1:9998 unless `ADMIN_BIND` / `AUDIO_API_BIND` say
   otherwise. Opening it to the home network or the internet also adds rules
   to the "VantageCam Live" firewall group (`vantagecam firewall apply lan`).
+- First start on Windows: no admin password is generated. Opening the admin
+  page on the PC itself (127.0.0.1 or localhost) goes to the setup wizard,
+  which creates the login; from any other machine the page stays locked until
+  then. After that the wizard needs the login like every other page.
+  `SETUP_WIZARD=true` turns the wizard on elsewhere (it is off in Docker).
+- Ten wrong logins from one address within ten minutes block that address
+  for ten minutes (Go version only).
 - Encoders on Windows: NVIDIA NVENC, Intel Quick Sync (via Direct3D 11, needed
   inside a service), AMD AMF, CPU x264. Plan: `https://claude.ai/artifact/DajgffdEN7QMfqWpPNQpwY`.
