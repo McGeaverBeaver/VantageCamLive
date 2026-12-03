@@ -1278,19 +1278,22 @@ vertical_decide() {
     if [ "$HARDWARE_ACCEL" = "true" ] && [ "$COMPOSITE_MODE" = "gpu" ]; then probe_vertical_hw_crop; fi
 }
 
-# Filter tail from the composited picture [$1] to [vvert] for graph kind $2:
+# Filter tail from the composited picture [$1] to [vvert] for graph kind $2.
+# Every tail ends in setsar=1: on the GPU crop path scale_vaapi derives the
+# output pixel aspect from the UNcropped 2560x1440 surface, which flagged the
+# 9:16 frame as 16:9 (SAR 3.16) and players squashed it into a 16:9 box.
 #   gpu - VAAPI surfaces end to end, hw - CPU frames + VAAPI encode, cpu - software
 vertical_tail() {
     local src=$1 scale_hw="scale_vaapi=w=${VERTICAL_W}:h=${VERTICAL_H}:mode=hq:format=nv12"
     case "$2" in
         gpu)
             if [ "$VERTICAL_HW_CROP" = "1" ]; then
-                echo "[$src]${VERTICAL_CROP},${scale_hw}[vvert]"
+                echo "[$src]${VERTICAL_CROP},${scale_hw},setsar=1[vvert]"
             else
-                echo "[$src]hwdownload,format=nv12,${VERTICAL_CROP},hwupload,${scale_hw}[vvert]"
+                echo "[$src]hwdownload,format=nv12,${VERTICAL_CROP},hwupload,${scale_hw},setsar=1[vvert]"
             fi ;;
-        hw)  echo "[$src]${VERTICAL_CROP},format=nv12,hwupload,${scale_hw}[vvert]" ;;
-        *)   echo "[$src]${VERTICAL_CROP},scale=${VERTICAL_W}:${VERTICAL_H}:flags=bicubic,format=yuv420p[vvert]" ;;
+        hw)  echo "[$src]${VERTICAL_CROP},format=nv12,hwupload,${scale_hw},setsar=1[vvert]" ;;
+        *)   echo "[$src]${VERTICAL_CROP},scale=${VERTICAL_W}:${VERTICAL_H}:flags=bicubic,format=yuv420p,setsar=1[vvert]" ;;
     esac
 }
 
