@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // Files are the control and state files in the config folder. The names are
@@ -61,13 +63,7 @@ func readTrim(path, def string) string {
 
 // writeAtomic writes via a temp file and rename, so a reader (FFmpeg, the
 // WebUI) never sees half a file.
-func writeAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
+func writeAtomic(path string, data []byte) error { return atomicfile.Write(path, data, 0o644) }
 
 // SupervisorState is what the WebUI shows about the encoder.
 type SupervisorState struct {
@@ -130,7 +126,7 @@ func BlankPNG(path string, w, h int) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return atomicfile.Replace(tmp, path)
 }
 
 // MusicPlaylist lists the MP3s in dir (case-insensitive, no duplicates).
@@ -247,5 +243,5 @@ func DarkPNG(path string, w, h int) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return atomicfile.Replace(tmp, path)
 }

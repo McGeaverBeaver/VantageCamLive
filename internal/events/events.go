@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/redact"
 )
@@ -144,7 +145,7 @@ func (l *Log) maybeTrim() {
 		_ = os.Remove(tmp)
 		return
 	}
-	_ = os.Rename(tmp, l.File)
+	_ = atomicfile.Replace(tmp, l.File)
 }
 
 // Read returns the most recent events first. since <= 0 means no lower bound;

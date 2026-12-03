@@ -125,6 +125,8 @@ jobs:
           export PATH="$PWD/dist:$PATH"
           ffmpeg -version | head -1
           VCL_MEDIAMTX="$PWD/dist/mediamtx.exe" go test ./internal/engine -run Integration -v -timeout 10m
+          # Scene and overlay pictures swapped while FFmpeg reads them
+          go test ./internal/atomicfile -v -count=1
 
       - name: WebView2 bootstrapper
         run: curl -fsSL -o dist/MicrosoftEdgeWebview2Setup.exe "https://go.microsoft.com/fwlink/p/?LinkId=2124703"

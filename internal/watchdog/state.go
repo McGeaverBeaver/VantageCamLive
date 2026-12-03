@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"time"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // State is the watchdog's memory, persisted to watchdog_state.json for the
@@ -116,7 +118,7 @@ func (w *Watchdog) save() {
 	})
 	path := w.file("watchdog_state.json")
 	if err := os.WriteFile(path+".tmp", data, 0o644); err == nil {
-		err = os.Rename(path+".tmp", path)
+		err = atomicfile.Replace(path+".tmp", path)
 		if err != nil {
 			w.logf("Could not save state: %v", err)
 		}

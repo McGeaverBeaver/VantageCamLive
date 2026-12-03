@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // FileName is the settings file inside the config folder.
@@ -211,7 +213,7 @@ func Update(dir string, changes map[string]string) error {
 		}
 		return cerr
 	}
-	if err := os.Rename(tmp.Name(), Path(dir)); err != nil {
+	if err := atomicfile.Replace(tmp.Name(), Path(dir)); err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
 	}

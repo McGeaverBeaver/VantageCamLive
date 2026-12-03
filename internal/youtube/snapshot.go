@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // Snapshot is one combined poll - broadcast, viewers and ingest health -
@@ -171,7 +173,7 @@ func (s *Service) write(snap Snapshot) {
 	}
 	tmp := s.SnapshotFile + ".tmp"
 	if os.WriteFile(tmp, data, 0o644) == nil {
-		_ = os.Rename(tmp, s.SnapshotFile)
+		_ = atomicfile.Replace(tmp, s.SnapshotFile)
 	}
 }
 

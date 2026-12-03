@@ -32,6 +32,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/redact"
 )
@@ -221,7 +222,7 @@ func (s *Store) save(d *fileData) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, s.File); err != nil {
+	if err := atomicfile.Replace(tmp, s.File); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

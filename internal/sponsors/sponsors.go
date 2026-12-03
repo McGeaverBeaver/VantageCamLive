@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // Slots and modes.
@@ -104,7 +106,7 @@ func save(path string, v any) error {
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return atomicfile.Replace(tmp, path)
 }
 
 // entry merges a stored schedule over the defaults (missing "enabled" = on).

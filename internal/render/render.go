@@ -25,6 +25,8 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 	_ "golang.org/x/image/webp" //
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // FontCandidates are tried in order for the overlay typeface (DejaVu Sans
@@ -323,17 +325,7 @@ func Encode(img image.Image) ([]byte, error) {
 
 // WriteFileAtomic writes data via a temporary file and a rename, so FFmpeg
 // never reads a half-written overlay.
-func WriteFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
-}
+func WriteFileAtomic(path string, data []byte) error { return atomicfile.Write(path, data, 0o644) }
 
 // SavePNG writes img to path atomically.
 func SavePNG(path string, img image.Image) error {

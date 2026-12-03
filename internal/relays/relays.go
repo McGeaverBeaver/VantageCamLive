@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/rtmprelay"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
@@ -317,7 +318,7 @@ func writePrivate(dir, path, text string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := atomicfile.Replace(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 )
 
 // Config mirrors the environment variables sun_times.py read.
@@ -137,7 +139,7 @@ func (r *Resolver) Fetch(ctx context.Context, day string) (Times, error) {
 	if data, err := json.Marshal(t); err == nil {
 		tmp := r.cacheFile() + ".tmp"
 		if os.WriteFile(tmp, data, 0o644) == nil {
-			_ = os.Rename(tmp, r.cacheFile())
+			_ = atomicfile.Replace(tmp, r.cacheFile())
 		}
 	}
 	return t, nil
@@ -185,7 +187,7 @@ func (r *Resolver) WriteMode(ctx context.Context) (mode, source string) {
 	mode, source = r.Resolve(ctx)
 	tmp := r.ModeFile() + ".tmp"
 	if os.WriteFile(tmp, []byte(mode), 0o644) == nil {
-		_ = os.Rename(tmp, r.ModeFile())
+		_ = atomicfile.Replace(tmp, r.ModeFile())
 	}
 	return mode, source
 }

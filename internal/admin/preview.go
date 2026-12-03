@@ -21,6 +21,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // scene backgrounds and sponsor uploads
 
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/layout"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/pipeline"
 )
@@ -420,7 +421,7 @@ func (sn *snapshotter) grab(ctx context.Context, force bool) string {
 		return orLast()
 	}
 	if err == nil && exists(tmp) {
-		if os.Rename(tmp, path) == nil {
+		if atomicfile.Replace(tmp, path) == nil {
 			sn.at, sn.failedAt, sn.err = time.Now(), time.Time{}, ""
 			return path
 		}

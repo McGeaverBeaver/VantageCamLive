@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 )
 
@@ -193,7 +194,7 @@ func atomicWrite(path, text string) error {
 	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return atomicfile.Replace(tmp, path)
 }
 
 func (s *Store) marshal(l Layout) string {

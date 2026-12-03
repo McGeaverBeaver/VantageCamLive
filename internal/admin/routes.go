@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/McGeaverBeaver/VantageCamLive/internal/atomicfile"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/homeassistant"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/lakefacts"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/layout"
@@ -1126,7 +1127,7 @@ func writeAtomically(path string, data []byte) error {
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return atomicfile.Replace(tmp, path)
 }
 
 func (s *Server) handleSceneBackground(w http.ResponseWriter, r *http.Request) {
