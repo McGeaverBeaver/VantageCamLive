@@ -220,6 +220,7 @@ func (e *Engine) RunLocal(ctx context.Context) {
 		start := time.Now()
 		if err == nil {
 			_ = os.WriteFile(e.Files.CompositorPID(), []byte(fmt.Sprintf("%d\n", p.PID())), 0o644)
+			e.comp.Store(&published{p: p, started: time.Now()})
 			select {
 			case <-p.Done():
 			case <-ctx.Done():

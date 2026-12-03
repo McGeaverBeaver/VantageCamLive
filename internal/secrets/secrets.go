@@ -61,6 +61,7 @@ type Spec struct {
 var Specs = []Spec{
 	{"rtsp_source", "RTSP_SOURCE", "Camera RTSP URL", KindRTSPURL, "encoder"},
 	{"youtube_key", "YOUTUBE_KEY", "YouTube stream key", KindKey, "encoder"},
+	{"youtube_vertical_key", "YOUTUBE_VERTICAL_KEY", "Vertical (9:16) stream key", KindKey, "encoder"},
 	{"simulcast_urls", "SIMULCAST_URLS", "Simulcast URLs (with keys)", KindRTMPList, "encoder"},
 	{"admin_pass", "ADMIN_PASS", "Admin WebUI / RTSP output password", KindPassword, "immediate"},
 	{"youtube_client_secret", "YOUTUBE_CLIENT_SECRET", "YouTube OAuth client secret", KindToken, "container"},

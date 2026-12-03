@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	vantagecamlive "github.com/McGeaverBeaver/VantageCamLive"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/admin"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/engine"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/events"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/homeassistant"
@@ -32,6 +34,7 @@ import (
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/sponsors"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/sun"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/vertical"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/watchdog"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/weather"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/youtube"
@@ -96,7 +99,23 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 			}
 		}()
 	}
-	wireOverlays(e, store, dir, logf)
+	pt := wireOverlays(e, store, dir, logf)
+	if strings.ToLower(envDefault("ADMIN_WEBUI_ENABLED", "true")) == "true" {
+		srv := newAdmin(e, store, rel, pt, dir, cfg, logf)
+		go func() {
+			if err := srv.Run(ctx); err != nil {
+				logf("[Admin] WebUI could not start: " + err.Error())
+			}
+		}()
+	} else {
+		logf("[Admin] Admin WebUI disabled (ADMIN_WEBUI_ENABLED=false)")
+	}
+	audio := &admin.AudioAPI{Dir: dir, Key: func() string { return store.Get("audio_api_key") }, Engine: e, Logf: logf}
+	go func() {
+		if err := audio.Run(ctx); err != nil {
+			logf("[Audio API] could not start: " + err.Error())
+		}
+	}()
 	if wd := newWatchdog(store, e, dir, logf); wd != nil {
 		logf("--- Starting Self-Healing Watchdog ---")
 		go wd.Run(ctx)
@@ -112,7 +131,7 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 // wireOverlays connects the scenes library (BRB card and the on-air layer)
 // and the background overlay loops: sponsors, weather and alerts, and the
 // sunrise/sunset switch.
-func wireOverlays(e *engine.Engine, store *secrets.Store, dir string, logf func(string)) {
+func wireOverlays(e *engine.Engine, store *secrets.Store, dir string, logf func(string)) *parts {
 	lf := func(format string, a ...any) { logf(fmt.Sprintf(format, a...)) }
 	lib := &scenes.Library{Dir: dir, Location: os.Getenv("WEATHER_LOCATION")}
 	wx := &weather.Service{Cfg: weather.ConfigFromEnv(), IconDir: filepath.Join(dir, "weather_icons"), Logf: logf}
@@ -148,6 +167,15 @@ func wireOverlays(e *engine.Engine, store *secrets.Store, dir string, logf func(
 			}
 		},
 	}
+	record := func(typ, msg, level string) {
+		if e.Events != nil {
+			e.Events.Record(typ, msg, level)
+		}
+	}
+	pt := &parts{lib: lib, sun: sr, overlays: m, facts: facts,
+		sched: &schedule.Scheduler{Dir: dir, Scenes: lib, Sun: sr, Logf: logf, Event: record},
+		rules: &presence.Engine{Dir: dir, Scenes: lib, Logf: logf, Event: record},
+		ha:    homeassistant.ConfigFromEnv(store.Get("ha_token"))}
 	e.Hooks.Background = func(ctx context.Context) {
 		if sr.Cfg.Source == "sun" {
 			mode, source := sr.WriteMode(ctx)
@@ -161,26 +189,31 @@ func wireOverlays(e *engine.Engine, store *secrets.Store, dir string, logf func(
 			lf("[Facts] could not create the blank card (%v)", err)
 		}
 		go facts.Run(ctx)
-		startAutomation(ctx, e, store, lib, sr, dir, logf)
+		startAutomation(ctx, e, store, pt, dir, logf)
 	}
+	return pt
+}
+
+// parts are the pieces the background loops and the admin page share.
+type parts struct {
+	lib      *scenes.Library
+	sun      *sun.Resolver
+	overlays *overlays.Manager
+	facts    *lakefacts.Daemon
+	sched    *schedule.Scheduler
+	rules    *presence.Engine
+	ha       homeassistant.Config
 }
 
 // startAutomation runs the scene scheduler and, when configured, the Home
 // Assistant connector (which drives the presence rules) and the MQTT bridge.
 // Each is supervised: a panic is logged and the loop restarts after 15 s,
 // and none of them can stop the stream.
-func startAutomation(ctx context.Context, e *engine.Engine, store *secrets.Store, lib *scenes.Library,
-	sr *sun.Resolver, dir string, logf func(string)) {
-	record := func(typ, msg, level string) {
-		if e.Events != nil {
-			e.Events.Record(typ, msg, level)
-		}
-	}
-	sched := &schedule.Scheduler{Dir: dir, Scenes: lib, Sun: sr, Logf: logf, Event: record}
+func startAutomation(ctx context.Context, e *engine.Engine, store *secrets.Store, pt *parts, dir string, logf func(string)) {
+	lib, sched, rules := pt.lib, pt.sched, pt.rules
 	go supervise(ctx, "[Schedule] scheduler", logf, sched.Run)
 
-	rules := &presence.Engine{Dir: dir, Scenes: lib, Logf: logf, Event: record}
-	if ha := homeassistant.ConfigFromEnv(store.Get("ha_token")); ha.Configured() {
+	if ha := pt.ha; ha.Configured() {
 		logf(fmt.Sprintf("--- Starting Home Assistant connector (%s) ---", ha.URL))
 		b := &homeassistant.Bridge{Cfg: ha, Dir: dir, Events: e.Events, Logf: logf,
 			Tick: func() { rules.Tick() }}
@@ -226,6 +259,45 @@ func supervise(ctx context.Context, name string, logf func(string), fn func(cont
 		case <-ctx.Done():
 		case <-time.After(15 * time.Second):
 		}
+	}
+}
+
+func envDefault(k, def string) string {
+	if v, ok := os.LookupEnv(k); ok {
+		return v
+	}
+	return def
+}
+
+// newAdmin builds the admin WebUI on the engine's own parts.
+func newAdmin(e *engine.Engine, store *secrets.Store, rel *relays.Relays, pt *parts, dir string,
+	cfg engine.Config, logf func(string)) *admin.Server {
+	exe, _ := os.Executable()
+	return &admin.Server{
+		Cfg:      admin.ConfigFromEnv(cfg.FFmpeg),
+		Dir:      dir,
+		UIFile:   []string{"/admin_ui.html", filepath.Join(filepath.Dir(exe), "admin_ui.html")},
+		UI:       vantagecamlive.AdminUI,
+		Secrets:  store,
+		Engine:   e,
+		Events:   e.Events,
+		Scenes:   pt.lib,
+		Layout:   e.Layout,
+		Sponsors: &sponsors.Store{Dir: dir},
+		Schedule: pt.sched,
+		Presence: pt.rules,
+		HA:       pt.ha,
+		Facts:    pt.facts,
+		YouTube:  youTubeService(store, dir),
+		Vertical: &vertical.Store{Dir: dir, RuntimeDir: rel.Opt.RuntimeDir, Secrets: store},
+		Relays:   rel,
+		Sun:      pt.sun,
+		Weather:  pt.overlays.RefreshNow,
+		Ingest: func(ctx context.Context, url string) any {
+			return ingest.Prober{}.Probe(ctx, url)
+		},
+		Logf:              logf,
+		BootHadYouTubeKey: store.Get("youtube_key") != "",
 	}
 }
 

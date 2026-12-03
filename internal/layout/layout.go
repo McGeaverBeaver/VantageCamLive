@@ -231,6 +231,17 @@ func (s *Store) Save(l Layout) (Layout, error) {
 	return clean, atomicWrite(s.ShPath, ShellFragment(clean))
 }
 
+// SaveRaw persists boxes as the browser sent them, sanitized against the
+// defaults like overlay_layout.save (a missing slot or field gets its default).
+func (s *Store) SaveRaw(raw map[string]any) (Layout, error) {
+	l := Layout{}
+	for slot, fb := range s.Defaults() {
+		box, _ := raw[slot].(map[string]any)
+		l[slot] = sanitize(box, fb)
+	}
+	return s.Save(l)
+}
+
 // Sync rewrites the shell fragment from what is stored and returns the layout.
 func (s *Store) Sync() Layout {
 	l := s.Load()

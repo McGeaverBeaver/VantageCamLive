@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -100,6 +101,8 @@ type Manager struct {
 	Event func(typ, msg, level string)
 	// Sleep waits d or until ctx ends (false). Tests replace it.
 	Sleep func(ctx context.Context, d time.Duration) bool
+
+	refreshMu sync.Mutex
 }
 
 func (m *Manager) logf(format string, a ...any) {
@@ -286,13 +289,35 @@ func (m *Manager) RunSun(ctx context.Context) {
 // RefreshWeather draws the weather and alerts card once and points the
 // playlist at it. It reports whether a red warning is flashing.
 func (m *Manager) RefreshWeather(ctx context.Context) (flashing bool) {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	flashing, _ = m.refreshWeather(ctx)
+	return flashing
+}
+
+// RefreshNow is the admin page's "Refresh weather" button.
+func (m *Manager) RefreshNow(ctx context.Context) (bool, string) {
+	if m.Weather == nil {
+		return false, "the weather overlay is turned off"
+	}
+	if !m.refreshMu.TryLock() {
+		return false, "refresh already in progress"
+	}
+	defer m.refreshMu.Unlock()
+	if _, err := m.refreshWeather(ctx); err != nil {
+		return false, err.Error()
+	}
+	return true, "weather overlay refreshed"
+}
+
+func (m *Manager) refreshWeather(ctx context.Context) (bool, error) {
 	c, ok := m.Weather.Combine(ctx)
 	if !ok {
-		return m.metaFlashing()
+		return m.metaFlashing(), errors.New("weather could not be fetched (forecast and alerts both failed)")
 	}
 	if err := render.SavePNG(m.Files.WeatherPNG(), c.Normal); err != nil {
 		m.logf("[Weather] Could not write the overlay: %v", err)
-		return m.metaFlashing()
+		return m.metaFlashing(), fmt.Errorf("could not write the overlay: %v", err)
 	}
 	flash := m.WeatherFlashPNG()
 	if c.Flash != nil {
@@ -311,7 +336,7 @@ func (m *Manager) RefreshWeather(ctx context.Context) (flashing bool) {
 	}
 	_ = render.WriteFileAtomic(m.Files.WeatherList(), []byte(list))
 	_ = render.WriteFileAtomic(m.WeatherMeta(), []byte(c.Meta()))
-	return c.NeedsFlash
+	return c.NeedsFlash, nil
 }
 
 func (m *Manager) metaFlashing() bool {

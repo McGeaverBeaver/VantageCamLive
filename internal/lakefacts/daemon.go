@@ -328,7 +328,7 @@ func (d *Daemon) View(ctx context.Context) map[string]any {
 	bank := s.LoadBank().ForLake(set)
 	daily, total := BudgetLeft(set, usage, now)
 	p := set.Pricing()
-	items := append([]Item(nil), bank.Items...)
+	items := append([]Item{}, bank.Items...)
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Created > items[j].Created })
 	var days []string
 	for k := range usage.Days {

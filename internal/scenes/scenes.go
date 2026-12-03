@@ -379,6 +379,18 @@ func (l *Library) renderToDisk(id string, sc Scene) error {
 	return render.SavePNG(l.ScenePNG(id), l.Render(sc, CanvasW, CanvasH))
 }
 
+// RenderScene draws one stored scene's card to disk (ErrUnknown if missing).
+func (l *Library) RenderScene(id string) error {
+	sc, ok := l.Load().Scenes[id]
+	if !ok {
+		return ErrUnknown
+	}
+	return l.renderToDisk(id, sc)
+}
+
+// ValidID reports whether id is a well-formed scene id.
+func ValidID(id string) bool { return idRE.MatchString(id) }
+
 // RenderAll redraws every scene (the clock on them moves).
 func (l *Library) RenderAll() []string {
 	st := l.Load()

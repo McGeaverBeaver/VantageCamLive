@@ -83,6 +83,7 @@ type Engine struct {
 	cur              Proc
 	lastSimCount     int
 	pub              atomic.Pointer[published]
+	comp             atomic.Pointer[published]
 }
 
 // published is the broadcast encoder as other goroutines (the watchdog,
