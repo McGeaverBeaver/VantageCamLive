@@ -64,9 +64,9 @@ class ChatGameTest(unittest.TestCase):
             self.assertEqual(self.G.parse_answer(text, c), want, text)
         self.assertIsNone(self.G.parse_answer("D", c[:3]))   # no D on a 3-choice quiz
 
-    def test_first_answer_in_the_window_counts(self):
+    def test_last_answer_in_the_window_counts(self):
         messages = [
-            msg("u1", "Ann", "B", T0 + 5), msg("u1", "Ann", "A", T0 + 6),     # changed her mind: B stands
+            msg("u1", "Ann", "B", T0 + 5), msg("u1", "Ann", "A", T0 + 6),     # changed her mind: A stands
             msg("u2", "Bob", "A", T0 + 9),
             msg("u3", "Cy", "A", T0 - 30),                                     # before the question
             msg("u4", "Dee", "A", T0 + 99),                                    # after the answer showed
@@ -76,7 +76,17 @@ class ChatGameTest(unittest.TestCase):
              "authorDetails": {"channelId": "u6", "displayName": "Fay"}},
         ]
         got = self.G.collect_answers(messages, QUIZ["choices"], T0, T0 + 40)
-        self.assertEqual([(cid, idx) for cid, _n, idx, _w in got], [("u1", 1), ("u2", 0)])
+        self.assertEqual([(cid, idx) for cid, _n, idx, _w in got], [("u1", 0), ("u2", 0)])
+
+    def test_stale_answer_from_the_previous_quiz_is_replaced(self):
+        # "B" for the last quiz landed just after it closed; the viewer then
+        # answers this quiz with "A" - A is what counts
+        yt = FakeYT([msg("v1", "Viewer", "A", T0 + 20), msg("v1", "Viewer", "B", T0 + 61)])
+        self.G.play_round(QUIZ, "chat1", T0, T0 + 60, self.settings, yt=yt, now=T0 + 62)
+        yt.items = [msg("v1", "Viewer", "A", T0 + 90)]
+        r = self.G.play_round(QUIZ, "chat1", T0 + 55, T0 + 115, self.settings, yt=yt, now=T0 + 117)
+        self.assertEqual((r["answers"], r["correct"]), (1, 1))
+        self.assertEqual(r["picks"][0]["pick"], "A")
 
     def test_names_are_cleaned(self):
         self.assertEqual(self.G.clean_name("  @Lake\x00Fan\n🎣🎣  "), "LakeFan")
@@ -208,11 +218,11 @@ class ChatGameTest(unittest.TestCase):
             def send_chat_message(self, chat_id, text):
                 self.sent_to.append(chat_id)
                 self.sent.append(text)
-        m1 = dict(msg("u1", "Ann", "A", T0 + 5), id="m1")
+        m1 = dict(msg("u1", "Ann", "B", T0 + 5), id="m1")
         yt = TwoRooms({
             "wide": [m1, dict(msg("u2", "Bob", "B", T0 + 6), id="m2")],
-            # Ann answers in the vertical chat too: her first answer counts once
-            "tall": [dict(msg("u1", "Ann", "B", T0 + 7), id="m3"), dict(msg("u3", "Cy", "a", T0 + 8), id="m4")],
+            # Ann answers in the vertical chat too: her last answer counts once
+            "tall": [dict(msg("u1", "Ann", "A", T0 + 7), id="m3"), dict(msg("u3", "Cy", "a", T0 + 8), id="m4")],
         })
         r = self.G.play_round(QUIZ, ["wide", "tall"], T0, T0 + 40, self.settings, yt=yt, now=T0 + 40)
         self.assertEqual((r["answers"], r["correct"], r["posted_rooms"]), (3, 2, 2))

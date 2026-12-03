@@ -5,7 +5,7 @@ Chat quiz game for the Lake Facts & Trivia overlay.
 
 While a quiz card is on stream, viewers answer in the YouTube live chat with
 A, B, C or D. When the answer is revealed this module reads the chat once,
-scores everyone's FIRST answer, posts one message with the result (who got
+scores everyone's LAST answer (so a change of mind counts), posts one message with the result (who got
 it, streak shout-outs, the odd friendly jab) and keeps a leaderboard that the
 overlay shows every few cards.
 
@@ -187,8 +187,12 @@ def clean_name(name):
 
 
 def collect_answers(messages, choices, start, end):
-    """[(channel_id, name, choice_index, published)] - each viewer's FIRST
-    answer inside the window, oldest first."""
+    """[(channel_id, name, choice_index, published)] - each viewer's LAST
+    answer inside the window, ordered by when they gave it.
+
+    The last one, not the first: viewers change their mind ("A"... "B"), and
+    a late answer to the previous quiz that slips into this window is
+    replaced by the answer they actually give to this one."""
     rows = []
     for m in messages:
         sn = (m or {}).get("snippet") or {}
@@ -205,13 +209,10 @@ def collect_answers(messages, choices, start, end):
             continue
         rows.append((when, cid, clean_name(author.get("displayName")), idx))
     rows.sort()
-    seen, out = set(), []
+    final = {}
     for when, cid, name, idx in rows:
-        if cid in seen:
-            continue
-        seen.add(cid)
-        out.append((cid, name, idx, when))
-    return out
+        final[cid] = (when, cid, name, idx)
+    return [(cid, name, idx, when) for when, cid, name, idx in sorted(final.values())]
 
 
 # ==============================================================================
@@ -565,7 +566,12 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
         _last_closed[0] = closed_at
         answers = collect_answers(_recent, item["choices"], start, closed_at)
         summary = score_round(answers, item["answer"], now)
-        record.update(answers=summary["answers"], correct=len(summary["winners"]))
+        record.update(answers=summary["answers"], correct=len(summary["winners"]),
+                      # for troubleshooting in the WebUI: who was counted as what
+                      picks=[{"name": name, "pick": "ABCD"[idx], "right": idx == item["answer"],
+                              "after": round(when - shown_at, 1)}
+                             for _cid, name, idx, when in answers[:25]],
+                      window=round(closed_at - start, 1))
         if settings.get("chat_replies", True):
             text = compose_message(item, summary, settings, rng)
             for i, room in enumerate(rooms if text else []):

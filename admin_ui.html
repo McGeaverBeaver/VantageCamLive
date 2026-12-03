@@ -932,7 +932,7 @@
         <div class="sched-master">
           <label class="sw"><input type="checkbox" id="lfChatEnabled"><i></i></label>
           <div><div style="font-weight:700">Let viewers answer quizzes in the YouTube chat</div>
-            <div class="muted">Viewers type A, B, C or D. Their first answer counts. Uses the YouTube API connection you already have for broadcast controls.</div></div>
+            <div class="muted">Viewers type A, B, C or D. If they change their mind, their last answer before the reveal counts. Uses the YouTube API connection you already have for broadcast controls.</div></div>
         </div>
         <div class="lf-form">
           <label class="lf-check"><input type="checkbox" id="lfChatReplies"> Post the result in chat after each quiz (winners and streak shout-outs)</label>
@@ -1863,7 +1863,8 @@ function renderFacts(fillForm) {
   cn.push(`YouTube quota used by the game today: <b>${fmtN(c.quota_used)}</b> of ${fmtN(c.quota_budget)} units (reading chat costs 5 per quiz, posting a result 50, for each chat; nothing is spent while nobody is watching or nobody answers).`);
   const lr = c.last_round;
   if (lr) cn.push(`Last round (${new Date(lr.at * 1000).toLocaleTimeString()}): ${lr.answers} answers, ${lr.correct} correct` +
-    (lr.posted ? ` &mdash; posted: <i>${esc(lr.message)}</i>` : "") + (lr.error ? ` <span style="color:var(--orange)">${esc(lr.error)}</span>` : ""));
+    (lr.posted ? ` &mdash; posted: <i>${esc(lr.message)}</i>` : "") + (lr.error ? ` <span style="color:var(--orange)">${esc(lr.error)}</span>` : "") +
+    ((lr.picks || []).length ? `<br>Counted: ` + lr.picks.map(p => `${esc(p.name)} ${p.pick} ${p.right ? "✓" : "✗"} (${p.after}s after the question)`).join(", ") : ""));
   cn.push(`${fmtN(c.player_count)} players over ${fmtN(c.rounds)} rounds since ${esc(c.since || "")}. Points: 10 per correct answer, +5 for the fastest, plus a streak bonus.`);
   $("lfChatNote").innerHTML = cn.join("<br>");
   if ($("view-facts").classList.contains("active")) $("lfBoardImg").src = "/api/facts/leaderboard.png?t=" + Date.now();
