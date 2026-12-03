@@ -129,8 +129,8 @@ jobs:
             try { $r = Invoke-WebRequest http://127.0.0.1:9999/api/health -UseBasicParsing -TimeoutSec 3; $ok = $r.StatusCode -eq 200 } catch { Start-Sleep 2 }
           }
           if (-not $ok) { Get-Content "$env:ProgramData\VantageCamLive\vantagecam.log" -Tail 80; throw "the admin page did not answer" }
-          $r = Invoke-WebRequest http://127.0.0.1:9999/ -UseBasicParsing -MaximumRedirection 0 -SkipHttpErrorCheck
-          if ($r.StatusCode -ne 302 -or $r.Headers.Location -ne '/setup') { throw "first start should open the setup wizard, got $($r.StatusCode)" }
+          $first = curl.exe -s -o NUL -w "%{http_code} %{redirect_url}" http://127.0.0.1:9999/
+          if ($first -ne '302 http://127.0.0.1:9999/setup') { throw "first start should open the setup wizard, got: $first" }
           $r = Invoke-WebRequest http://127.0.0.1:9999/setup -UseBasicParsing
           if ($r.Content -notmatch 'VantageCam Live setup') { throw "setup page missing" }
           & "$env:ProgramFiles\VantageCam Live\vantagecam.exe" firewall status

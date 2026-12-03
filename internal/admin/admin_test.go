@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -276,7 +277,13 @@ func TestAdUploadListAndDelete(t *testing.T) {
 		!exists(filepath.Join(s.Sponsors.AdsDir(), "topleft", "DAY", "evil.png")) {
 		t.Fatal(rec.Code)
 	}
-	for _, bad := range []string{"x.exe", ".hidden.png", "a\\b.png"} {
+	bads := []string{"x.exe", ".hidden.png", "a\\b.png"}
+	if runtime.GOOS == "windows" {
+		// Go's multipart reader already cuts a Windows path to its base name
+		// there, so "a\\b.png" arrives as "b.png": still inside the folder.
+		bads = bads[:2]
+	}
+	for _, bad := range bads {
 		body, ct := multipartBody(t, map[string]string{"slot": "topleft", "mode": "DAY"}, bad, pngData(t))
 		if rec, _ := do(t, h, "POST", "/api/ads/upload", body, true, ct); rec.Code != 400 {
 			t.Errorf("%s: %d", bad, rec.Code)
