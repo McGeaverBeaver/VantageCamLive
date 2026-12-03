@@ -1864,7 +1864,7 @@ function renderFacts(fillForm) {
   const lr = c.last_round;
   if (lr) cn.push(`Last round (${new Date(lr.at * 1000).toLocaleTimeString()}): ${lr.answers} answers, ${lr.correct} correct` +
     (lr.posted ? ` &mdash; posted: <i>${esc(lr.message)}</i>` : "") + (lr.error ? ` <span style="color:var(--orange)">${esc(lr.error)}</span>` : "") +
-    ((lr.picks || []).length ? `<br>Counted: ` + lr.picks.map(p => `${esc(p.name)} ${p.pick} ${p.right ? "✓" : "✗"} (${p.after}s after the question)`).join(", ") : ""));
+    ((lr.picks || []).length ? `<br>Answers were open for ${lr.window}s. Counted: ` + lr.picks.map(p => `${esc(p.name)} ${p.pick} ${p.right ? "✓" : "✗"} (${p.after}s after the question)`).join(", ") : ""));
   cn.push(`${fmtN(c.player_count)} players over ${fmtN(c.rounds)} rounds since ${esc(c.since || "")}. Points: 10 per correct answer, +5 for the fastest, plus a streak bonus.`);
   $("lfChatNote").innerHTML = cn.join("<br>");
   if ($("view-facts").classList.contains("active")) $("lfBoardImg").src = "/api/facts/leaderboard.png?t=" + Date.now();

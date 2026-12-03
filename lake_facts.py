@@ -1384,6 +1384,7 @@ class Daemon:
         self.refill_thread = None
         self.last_attempt = 0.0
         self.cards_since_board = 0
+        self.chat_closes_at = 0.0   # until then the chat is still answering the last quiz
         self.settings_stamp = None
         self.blank_size = None
 
@@ -1452,6 +1453,14 @@ class Daemon:
         bank = bank_for_lake(load_bank(), settings)
         self.maybe_refill(settings, bank)
         item = choose_next(bank, settings, last_id=self.last_id)
+        if item is not None and item["kind"] == "quiz" and time.time() < self.chat_closes_at:
+            # Viewers are still answering the previous quiz (they see it a
+            # stream delay late). A second question now would mix the two
+            # sets of answers up, so a fact goes in between.
+            item = choose_next(bank, dict(settings, quiz_percent=0), last_id=self.last_id)
+            if item is not None and item["kind"] == "quiz":      # library has no facts
+                self.wait(max(1, min(60, self.chat_closes_at - time.time())))
+                return
         if item is None:
             set_status(state="waiting", current=None,
                        note="No facts yet" + ("" if api_key() else " - add a Gemini API key"))
@@ -1511,10 +1520,13 @@ class Daemon:
         try:
             import chat_game
             delay, _ = chat_game.stream_delay(settings)
-        except Exception:
-            delay = settings["chat_delay_seconds"]
-        closed_at = time.time() + delay
-        timer = threading.Timer(delay + 2, self.play_chat_round,
+        except Exception as e:
+            log(f"chat round not scheduled: {e}")
+            return
+        # LATE_GRACE: viewers further behind than the estimate still count
+        closed_at = time.time() + delay + chat_game.LATE_GRACE
+        self.chat_closes_at = closed_at + 3
+        timer = threading.Timer(closed_at - time.time() + chat_game.POST_MARGIN, self.play_chat_round,
                                 args=(item, chat_id, shown_at, closed_at, settings))
         timer.daemon = True
         timer.start()

@@ -492,6 +492,11 @@ def fetch_messages(chat_id, yt, now=None):
 # behind the encoder a typical viewer is (YouTube's buffer plus our own relay).
 AUTO_DELAY = {"normal": 30, "low": 14, "ultraLow": 7}
 POST_MARGIN = 2      # post the result this long after the answer reaches viewers
+# Viewers are not all equally far behind: a phone on mobile data or a paused
+# and resumed player can trail the estimate by many seconds. Answers keep
+# counting this long past the estimated delay, so an on-time answer from a
+# slow viewer is not pushed into the next quiz.
+LATE_GRACE = 12
 KEEP_MESSAGES = 900  # seconds of chat kept in memory between rounds
 
 
