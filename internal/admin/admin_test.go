@@ -36,7 +36,10 @@ type fakeEngine struct {
 	paused   bool
 	restarts []string
 	nudges   int
+	encoder  string
 }
+
+func (f *fakeEngine) SetEncoderChoice(p string) { f.encoder = p }
 
 func (f *fakeEngine) Encoder() (bool, time.Time, engine.Progress) {
 	return f.pid != 0, time.Now().Add(-time.Minute), engine.Progress{}

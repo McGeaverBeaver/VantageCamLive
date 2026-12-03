@@ -78,6 +78,7 @@ func (e *Engine) RunDirect(ctx context.Context) {
 		}
 
 		if !alive(e.cur) {
+			e.applyEncoderChoice(ctx)
 			if e.mode == "normal" {
 				if !e.launchNormal(ctx, &started, &audio) {
 					continue

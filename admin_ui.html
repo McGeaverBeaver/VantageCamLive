@@ -1002,6 +1002,28 @@
         <table class="kv" id="tblStream"></table>
       </div>
     </div>
+    <!-- Video encoder choice (GET/POST /api/encoder). Hidden until the server
+         answers, so versions without the route simply do not show it. -->
+    <div class="panel" id="encPanel" style="display:none">
+      <div class="panel-head"><h2>&#127902; Video encoder</h2><span class="spacer"></span>
+        <span class="pill" id="encPill">&hellip;</span></div>
+      <div class="panel-body">
+        <p class="muted" style="margin:0 0 4px">What turns the picture into the stream: a graphics card (easy on the processor) or the processor itself.
+          Changing it restarts the stream, a few seconds off air.</p>
+        <div class="lf-form">
+          <label>Encoder to use
+            <select id="encChoice"></select>
+            <span class="muted" id="encDetail"></span></label>
+        </div>
+        <div class="muted" id="encNote" style="display:none;margin-top:10px;color:var(--orange)"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px">
+          <button class="primary" id="btnEncSave">&#128190; Save and switch</button>
+          <button id="btnEncTest">Test which encoders work</button>
+          <span class="muted" id="encMsg"></span>
+        </div>
+        <table class="kv" id="encResults" style="margin-top:12px;display:none"></table>
+      </div>
+    </div>
   </section>
 
   <section class="view" id="view-vertical">
@@ -1257,6 +1279,7 @@ function lazyLoad(name) {
   if (name === "broadcast") loadScenes();
   else if (name === "automation") { loadScenes(); loadHA(); }
   else if (name === "vertical") loadVertical();
+  else if (name === "stream") loadEncoder();
   else if (name === "homeassistant") loadHA();
   else if (name === "sponsors") { loadAds(); loadSchedule(); }
   else if (name === "weather") loadOverlays();
@@ -2000,6 +2023,66 @@ $("btnVsKey").addEventListener("click", async () => {
       body: JSON.stringify({ name: "youtube_vertical_key", value: v }) });
     $("vsKey").value = ""; toast(r.message); loadVertical(true);
   } catch (e) { toast("Key not saved: " + e.message, true); }
+});
+
+// ---------- video encoder (Streams > YouTube) ----------
+let enc = null;
+function encDetail() {
+  const o = enc && enc.options.find(x => x.id === $("encChoice").value);
+  $("encDetail").textContent = o ? (o.detail || "") : "";
+}
+function renderEncoder(resetChoice) {
+  if (!enc || !enc.options) return;
+  $("encPanel").style.display = "";
+  const sel = $("encChoice");
+  if (resetChoice || !sel.options.length) {
+    sel.innerHTML = enc.options.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("");
+    sel.value = enc.choice;
+  }
+  encDetail();
+  const pill = $("encPill");
+  pill.textContent = enc.in_use_label ? "IN USE: " + enc.in_use_label.toUpperCase() : "NOT STARTED YET";
+  pill.className = "pill" + (enc.fell_back ? " warn" : "");
+  const notes = [];
+  if (enc.fell_back) notes.push("The encoder you chose did not pass its test on this computer, so the processor is encoding instead. " +
+    "Press \u201cTest which encoders work\u201d to see why, or choose Automatic.");
+  if (enc.locked_by) notes.push("This install also sets " + enc.locked_by + " as a system or container variable. " +
+    "That wins every time the app starts, so change it there to keep a choice made here.");
+  $("encNote").textContent = notes.join(" ");
+  $("encNote").style.display = notes.length ? "" : "none";
+}
+async function loadEncoder() {
+  // The Python (Docker) version has no encoder choice: the panel stays hidden
+  try { enc = await api("/api/encoder"); renderEncoder($("encChoice").value === "" || $("encChoice").value === enc.choice); }
+  catch (e) {}
+}
+setInterval(() => { if (viewOpen("stream") && enc) loadEncoder(); }, 5000);
+$("encChoice").addEventListener("change", encDetail);
+$("btnEncSave").addEventListener("click", async () => {
+  const choice = $("encChoice").value;
+  const btn = $("btnEncSave");
+  btn.disabled = true;
+  try {
+    enc = await api("/api/encoder", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choice }) });
+    renderEncoder(true); toast(enc.message);
+  } catch (e) { toast("Encoder not changed: " + e.message, true); }
+  btn.disabled = false;
+});
+$("btnEncTest").addEventListener("click", async () => {
+  const btn = $("btnEncTest");
+  btn.disabled = true;
+  $("encMsg").textContent = "Testing each encoder for a few seconds (up to a minute)\u2026";
+  try {
+    const r = await api("/api/encoder/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    $("encResults").innerHTML = kv(r.results.map(x => [x.label,
+      !x.ok ? '<span class="bad">does not work here</span>' + (x.error ? ' <span class="muted">' + esc(x.error) + "</span>" : "")
+        : x.realtime ? `<span class="ok">works</span> <span class="muted">${x.speed.toFixed(1)} times as fast as a live stream needs at ${r.width}x${r.height}</span>`
+        : `<span class="mid">works, but too slow</span> <span class="muted">only ${x.speed.toFixed(1)} times the speed a live stream needs at ${r.width}x${r.height}</span>`]));
+    $("encResults").style.display = "";
+    $("encMsg").textContent = (r.gpus || []).length ? "Graphics: " + r.gpus.map(g => g.name || g).join(", ") : "";
+  } catch (e) { $("encMsg").textContent = ""; toast("Encoder test failed: " + e.message, true); }
+  btn.disabled = false;
 });
 
 // ---------- overlay layout editor ----------

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/McGeaverBeaver/VantageCamLive/internal/engine"
-	"github.com/McGeaverBeaver/VantageCamLive/internal/pipeline"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/render"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/settings"
@@ -463,20 +462,7 @@ func (s *Server) setupEncoders(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !encoderTestMu.TryLock() {
-		sendJSON(w, obj{"ok": false, "message": "an encoder test is already running"}, 409)
-		return
-	}
-	defer encoderTestMu.Unlock()
-	cfg := engine.ConfigFromEnv()
-	width, height, fps := intOr(req["width"], cfg.YouTubeWidth), intOr(req["height"], cfg.YouTubeHeight), intOr(req["fps"], cfg.VideoFPS)
-	width, height, fps = max(320, min(3840, width)), max(240, min(2160, height)), max(15, min(60, fps))
-	base := pipeline.Settings{VAAPIDevice: cfg.VAAPIDevice, SoftwarePreset: cfg.SoftwarePreset, SoftwareCRF: cfg.SoftwareCRF}
-	ctx := r.Context()
-	gpus := setup.GPUs(ctx)
-	results := setup.TestEncoders(ctx, cfg.FFmpeg, base, width, height, fps)
-	sendJSON(w, obj{"ok": true, "gpus": orEmptyList(gpus), "results": results,
-		"recommended": setup.Recommend(results), "width": width, "height": height, "fps": fps}, 200)
+	s.runEncoderTest(w, r, intOr(req["width"], 0), intOr(req["height"], 0), intOr(req["fps"], 0))
 }
 
 func intOr(v any, def int) int {

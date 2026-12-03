@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/pipeline"
 )
 
 func TestToKbps(t *testing.T) {
@@ -70,5 +74,71 @@ func TestStateAndLastError(t *testing.T) {
 	_ = os.WriteFile(f.FFmpegLog(), []byte("one\n\n"+strings.Repeat("y", 300)+"\n\n"), 0o644)
 	if got := lastFFmpegError(f.FFmpegLog()); len(got) != 220 {
 		t.Fatal(len(got))
+	}
+}
+
+// A fake FFmpeg where only the listed encoders work.
+func fakeProbe(working ...string) func(context.Context, []string) (string, error) {
+	return func(_ context.Context, args []string) (string, error) {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, "-thread_queue_size") {
+			return "Option thread_queue_size (set the maximum number of queued packets per stream on the muxer) cannot be applied to input url nullsrc\nError opening input files: Invalid argument", errors.New("exit status 1")
+		}
+		for _, enc := range working {
+			if strings.Contains(line, enc) {
+				return "", nil
+			}
+		}
+		if strings.Contains(line, "libx264") {
+			return "", nil
+		}
+		return "encoder not available", errors.New("exit status 1")
+	}
+}
+
+func TestCheckFFmpegDropsRefusedInputQueue(t *testing.T) {
+	defer pipeline.SetInputQueue(true)
+	e := &Engine{Files: Files{Dir: t.TempDir()}, Probe: fakeProbe()}
+	e.checkFFmpeg(context.Background())
+	if got := strings.Join(pipeline.RTSPInput(), " "); strings.Contains(got, "thread_queue_size") {
+		t.Fatalf("refused option still passed: %s", got)
+	}
+	e.Probe = func(context.Context, []string) (string, error) { return "", nil }
+	e.checkFFmpeg(context.Background())
+	if got := strings.Join(pipeline.RTSPInput(), " "); !strings.Contains(got, "thread_queue_size") {
+		t.Fatalf("accepted option dropped: %s", got)
+	}
+}
+
+// The encoder choice made in Settings is taken up before the next launch.
+func TestEncoderChoiceApplies(t *testing.T) {
+	ctx := context.Background()
+	e := &Engine{Cfg: Config{HardwareAccel: true, EncoderPriority: "auto"}, Files: Files{Dir: t.TempDir()},
+		Probe: fakeProbe("h264_nvenc")}
+	e.SelectEncoder(ctx, 0)
+	if e.backend() != pipeline.NVENC {
+		t.Fatalf("auto picked %s", e.backend())
+	}
+	e.applyEncoderChoice(ctx) // nothing pending: no change
+	if e.backend() != pipeline.NVENC {
+		t.Fatalf("changed without a request: %s", e.backend())
+	}
+	e.SetEncoderChoice("x264")
+	e.applyEncoderChoice(ctx)
+	if e.backend() != pipeline.X264 || readTrim(e.Files.EncoderMode(), "") != "software" {
+		t.Fatalf("x264 not applied: %s / %s", e.backend(), readTrim(e.Files.EncoderMode(), ""))
+	}
+	// A chosen graphics card that does not work leaves the CPU encoding.
+	e.Probe = fakeProbe()
+	e.SetEncoderChoice("nvenc")
+	e.applyEncoderChoice(ctx)
+	if e.backend() != pipeline.X264 {
+		t.Fatalf("broken nvenc should fall back, got %s", e.backend())
+	}
+	e.Probe = fakeProbe("h264_nvenc")
+	e.SetEncoderChoice("auto")
+	e.applyEncoderChoice(ctx)
+	if e.backend() != pipeline.NVENC || readTrim(e.Files.EncoderMode(), "") != "nvenc" {
+		t.Fatalf("auto not applied: %s", e.backend())
 	}
 }

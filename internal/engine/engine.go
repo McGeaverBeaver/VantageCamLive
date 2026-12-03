@@ -69,8 +69,10 @@ type Engine struct {
 	mu               sync.Mutex
 	facts            relays.Facts
 	output           pipeline.Output
+	encMu            sync.RWMutex // backends, backendIdx
 	backends         []pipeline.Backend
 	backendIdx       int
+	pendingEnc       atomic.Pointer[string] // encoder choice waiting for the next launch
 	vaapiQVBR        bool
 	composite        pipeline.Composite
 	compositeDecided bool
@@ -137,6 +139,8 @@ func (e *Engine) paused() bool { return exists(e.Files.Paused()) }
 func (e *Engine) sceneOnAir() bool { return readTrim(e.Files.Program(), "live") != "live" }
 
 func (e *Engine) backend() pipeline.Backend {
+	e.encMu.RLock()
+	defer e.encMu.RUnlock()
 	if e.backendIdx < len(e.backends) {
 		return e.backends[e.backendIdx]
 	}

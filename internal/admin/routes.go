@@ -50,6 +50,8 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/" || path == "/index.html":
 		s.serveUI(w)
+	case path == "/api/encoder":
+		sendJSON(w, s.encoderView(), 200)
 	case path == "/api/status":
 		sendJSON(w, s.buildStatus(ctx), 200)
 	case path == "/api/secrets":
@@ -459,6 +461,10 @@ func (s *Server) routePost(w http.ResponseWriter, r *http.Request) {
 		}
 		ok, msg, status := s.replaceSecret(str(req["name"]), req["value"])
 		sendJSON(w, merge(obj{"ok": ok, "message": msg}, s.secretsView()), status)
+	case path == "/api/encoder":
+		s.handleEncoderPost(w, r)
+	case path == "/api/encoder/test":
+		s.runEncoderTest(w, r, 0, 0, 0)
 	case path == "/api/preview/start":
 		ok, msg := s.preview.Start(q(query, "source", "auto"))
 		status := 200

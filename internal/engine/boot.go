@@ -203,6 +203,7 @@ func (e *Engine) RunLocal(ctx context.Context) {
 		go e.runRestreamer(ctx)
 	}
 	for ctx.Err() == nil {
+		e.applyEncoderChoice(ctx)
 		e.refreshFacts()
 		e.waitCameraRelay(ctx, e.Timing.RelayWait)
 		e.decideComposite(ctx)
@@ -246,13 +247,15 @@ func (e *Engine) RunLocal(ctx context.Context) {
 
 func (e *Engine) runRestreamer(ctx context.Context) {
 	sleep(ctx, 10*e.Timing.Tick)
-	hwDecode := e.Cfg.HWDecode != "false" && e.backend().IsHardware()
+	hwDecodeFailed := false
 	for ctx.Err() == nil {
 		if e.paused() {
 			sleep(ctx, e.Timing.PauseTick)
 			continue
 		}
 		e.honorRestartHold(ctx)
+		e.applyEncoderChoice(ctx)
+		hwDecode := !hwDecodeFailed && e.Cfg.HWDecode != "false" && e.backend().IsHardware()
 		e.refreshFacts()
 		trimLog(e.Files.FFmpegLog())
 		audio := e.audioMode()
@@ -294,7 +297,7 @@ func (e *Engine) runRestreamer(ctx context.Context) {
 			s.Composite = pipeline.CompositeHWDec
 			if _, err := e.runProbe(ctx, pipeline.RestreamerArgs(pipeline.Job{Settings: s, Output: pipeline.Output{Format: "null", Target: "-"}}, e.Facts().LocalOutputURL, true), 30*time.Second); err != nil {
 				e.log("[Restreamer] Leg died at once with GPU decode - decoding on the CPU from now on")
-				hwDecode = false
+				hwDecodeFailed = true
 			}
 		}
 		sleep(ctx, 3*e.Timing.Tick)

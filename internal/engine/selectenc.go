@@ -43,18 +43,24 @@ func (e *Engine) encoderWorks(ctx context.Context, b pipeline.Backend) bool {
 // configured priority order. It reports whether one other than the CPU
 // fallback was found.
 func (e *Engine) SelectEncoder(ctx context.Context, from int) {
+	e.encMu.Lock()
 	if e.backends == nil {
 		e.backends = e.Cfg.Priority()
 	}
-	e.backendIdx = len(e.backends) // nothing found: backend() is x264
-	for i := from; i < len(e.backends); i++ {
-		b := e.backends[i]
+	backends := e.backends
+	e.encMu.Unlock()
+	idx := len(backends) // nothing found: backend() is x264
+	for i := from; i < len(backends); i++ {
+		b := backends[i]
 		if b == pipeline.X264 || e.encoderWorks(ctx, b) {
-			e.backendIdx = i
+			idx = i
 			break
 		}
 		e.log("[Encoder] %s is not available on this machine - trying the next one", b.Label())
 	}
+	e.encMu.Lock()
+	e.backendIdx = idx
+	e.encMu.Unlock()
 	b := e.backend()
 	if b == pipeline.VAAPI {
 		_, err := e.runProbe(ctx, pipeline.VAAPIQVBRTestArgs(e.settings()), 30*time.Second)
@@ -74,6 +80,29 @@ func (e *Engine) SelectEncoder(ctx context.Context, from int) {
 	e.writeEncoderMode()
 }
 
+// SetEncoderChoice asks for another encoder order ("auto", "amf", "x264",
+// "nvenc,qsv" ...) from the next launch on. The caller then restarts the
+// broadcast (Restart, or Nudge when nothing is running) to make that now.
+func (e *Engine) SetEncoderChoice(priority string) {
+	p := priority
+	e.pendingEnc.Store(&p)
+}
+
+// applyEncoderChoice takes up a choice made in Settings. It runs before
+// every launch.
+func (e *Engine) applyEncoderChoice(ctx context.Context) {
+	p := e.pendingEnc.Swap(nil)
+	if p == nil {
+		return
+	}
+	e.encMu.Lock()
+	e.Cfg.EncoderPriority, e.Cfg.HardwareAccel = *p, true
+	e.backends = nil
+	e.encMu.Unlock()
+	e.log("[Encoder] Encoder choice changed in Settings: %s", *p)
+	e.SelectEncoder(ctx, 0)
+}
+
 // nextBackend moves to the next backend in the priority list (used when the
 // current one stops working). It returns false when there is none left.
 func (e *Engine) nextBackend(ctx context.Context) bool {
@@ -81,7 +110,10 @@ func (e *Engine) nextBackend(ctx context.Context) bool {
 		return false
 	}
 	from := e.backend()
-	e.SelectEncoder(ctx, e.backendIdx+1)
+	e.encMu.RLock()
+	next := e.backendIdx + 1
+	e.encMu.RUnlock()
+	e.SelectEncoder(ctx, next)
 	e.log("[Encoder] %s stopped working - now encoding with %s", from.Label(), e.backend().Label())
 	e.event("gpu_step_down", "warn", from.Label()+" stopped working - now encoding with "+e.backend().Label())
 	return true

@@ -61,6 +61,13 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
   installs it on the runner, checks the service and the wizard answer, and
   uninstalls. Pushes to main keep the installer as a workflow artifact; a
   `v*` tag attaches it to that release.
+- FFmpeg: the installer ships one fixed version (`FFMPEG_VERSION` in the
+  workflow), never "the newest". A build made the day FFmpeg 9.1 came out
+  could not stream, because FFmpeg 9 refuses `-thread_queue_size` before an
+  input. The workflow now runs the end-to-end stream test with the bundled
+  programs, and the engine asks FFmpeg at start whether it takes that option
+  (`Engine.checkFFmpeg`) and leaves it out otherwise. To move to a newer
+  FFmpeg, use "Run workflow" with the version to try first.
 - Install: program in `C:\Program Files\VantageCam Live`, data in
   `%ProgramData%\VantageCamLive` (kept on uninstall unless you say otherwise),
   service "VantageCam Live", Start menu shortcuts for the app window and the
@@ -70,6 +77,12 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 - Settings: Docker reads environment variables; Windows reads the same names
   from `settings.env` in the data folder (the setup wizard writes it). A real
   environment variable still wins. Secrets never go in that file.
+- Encoder choice: Streams > YouTube > Video encoder in the admin page
+  (`GET`/`POST /api/encoder`, `POST /api/encoder/test`, in
+  `internal/admin/encoder.go`). It saves `ENCODER_PRIORITY` to `settings.env`
+  and the engine switches at its next launch, no service restart. Where the
+  real environment sets `ENCODER_PRIORITY` (a Docker variable), the page says
+  that variable wins at the next start.
 - File mode bits do not protect files on Windows. The installer lets ordinary
   users read the data folder (settings, logs) but not write it, and
   `secrets.json` always gets its own protected access list: SYSTEM,

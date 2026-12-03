@@ -60,6 +60,8 @@ type Broadcast interface {
 	StartBroadcast() string
 	Restart(reason string) (bool, string)
 	Nudge()
+	// SetEncoderChoice changes the encoder order from the next launch on.
+	SetEncoderChoice(priority string)
 }
 
 // Config is the environment the page shows and obeys, read once at start
@@ -179,7 +181,10 @@ type Server struct {
 
 	userMu   sync.RWMutex
 	userName string // set by the wizard; Cfg.User otherwise
-	lockout  loginLimiter
+
+	encMu     sync.Mutex
+	encChoice string // encoder choice in force; read from the settings on first use
+	lockout   loginLimiter
 
 	initOnce  sync.Once
 	ctx       context.Context

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // FileName is the settings file inside the config folder.
@@ -69,6 +70,49 @@ func Read(dir string) map[string]string {
 	return out
 }
 
+// fromFile are the variables this process took from settings.env (rather
+// than from the real environment).
+var (
+	fromFileMu sync.Mutex
+	fromFile   = map[string]bool{}
+)
+
+// FromEnvironment reports whether k is set in the real environment (a Docker
+// variable, a system variable) and not by settings.env. Such a value wins at
+// every start, so writing k to settings.env would not last.
+func FromEnvironment(k string) bool {
+	if _, ok := os.LookupEnv(k); !ok {
+		return false
+	}
+	fromFileMu.Lock()
+	defer fromFileMu.Unlock()
+	return !fromFile[k]
+}
+
+// Remember is Update for settings that are applied without a restart: it
+// also puts the new values into this process's environment, so everything
+// that reads the environment later sees them. Variables set in the real
+// environment are written to the file but left alone in the process.
+func Remember(dir string, changes map[string]string) error {
+	if err := Update(dir, changes); err != nil {
+		return err
+	}
+	for k, v := range changes {
+		if FromEnvironment(k) {
+			continue
+		}
+		fromFileMu.Lock()
+		if v == "" {
+			_ = os.Unsetenv(k)
+			delete(fromFile, k)
+		} else if os.Setenv(k, v) == nil {
+			fromFile[k] = true
+		}
+		fromFileMu.Unlock()
+	}
+	return nil
+}
+
 // Load copies settings.env into the environment, leaving variables that are
 // already set alone. It returns the names it set.
 func Load(dir string) []string {
@@ -85,6 +129,9 @@ func Load(dir string) []string {
 		}
 		if os.Setenv(k, vals[k]) == nil {
 			set = append(set, k)
+			fromFileMu.Lock()
+			fromFile[k] = true
+			fromFileMu.Unlock()
 		}
 	}
 	return set
