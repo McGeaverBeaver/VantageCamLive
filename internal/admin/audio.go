@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -21,7 +22,7 @@ type AudioAPI struct {
 	Key    func() string
 	Engine interface{ Restart(string) (bool, string) }
 	Logf   func(string)
-	Addr   string // ":9998"
+	Addr   string // AUDIO_API_BIND; ":9998" on Docker, "127.0.0.1:9998" on Windows
 }
 
 func (a *AudioAPI) file() string { return filepath.Join(a.Dir, "audio_mode") }
@@ -110,6 +111,17 @@ func (a *AudioAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	audioJSON(w, map[string]any{"error": "Not found"}, 404)
 }
 
+// DefaultAudioAddr is the audio API's address when AUDIO_API_BIND is unset.
+func DefaultAudioAddr() string {
+	if v := os.Getenv("AUDIO_API_BIND"); v != "" {
+		return v
+	}
+	if runtime.GOOS == "windows" {
+		return "127.0.0.1:9998"
+	}
+	return ":9998"
+}
+
 // Run serves until ctx ends.
 func (a *AudioAPI) Run(ctx context.Context) error {
 	if !exists(a.file()) {
@@ -117,7 +129,7 @@ func (a *AudioAPI) Run(ctx context.Context) error {
 	}
 	addr := a.Addr
 	if addr == "" {
-		addr = ":9998"
+		addr = DefaultAudioAddr()
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

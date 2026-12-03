@@ -9,3 +9,8 @@ import _ "embed"
 //
 //go:embed admin_ui.html
 var AdminUI []byte
+
+// AppIcon is the Windows icon (tray, app window, installer).
+//
+//go:embed installer/vantagecam.ico
+var AppIcon []byte

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/McGeaverBeaver/VantageCamLive/internal/events"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/redact"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/settings"
 )
 
 // Version is set at build time with -ldflags "-X main.Version=x.y.z".
@@ -25,6 +27,12 @@ var Version = "dev"
 const usage = `usage: vantagecam <command>
 
   run                           run the broadcast (replaces start.sh)
+  service install|uninstall|start|stop|status
+                                manage the Windows service (needs administrator)
+  firewall apply local|lan|internet | remove | status
+                                manage the Windows Firewall rules
+  window                        open the admin page in an app window (Windows)
+  tray                          tray icon with Open and status (Windows)
   version                       print the version
   secrets status                list secrets (masked) and where each comes from
   secrets migrate               move secrets from environment variables into the store
@@ -41,6 +49,9 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// settings.env (the Windows install's settings) fills in variables that
+	// the environment does not set; Docker normally has no such file.
+	settings.Load(paths.ConfigDir())
 	store := secrets.Default()
 	store.RegisterRedaction()
 	if len(args) == 0 {
@@ -50,6 +61,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "run":
 		return runEngine(store, stdout)
+	case "service-run":
+		return runService(store, stderr)
+	case "service":
+		return runServiceCmd(args[1:], stdout, stderr)
+	case "firewall":
+		return runFirewallCmd(args[1:], stdout, stderr)
+	case "window":
+		return runWindow(args[1:], stderr)
+	case "tray":
+		return runTray(args[1:], stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "VantageCam Live", Version)
 		return 0

@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,7 +111,7 @@ func configFrom(get func(string) string, ffmpeg string) Config {
 	is := func(k, def string) bool { return strings.ToLower(envOr(get, k, def)) == "true" }
 	return Config{
 		User:            envOr(get, "ADMIN_USER", "cam_admin"),
-		Bind:            envOr(get, "ADMIN_BIND", "0.0.0.0"),
+		Bind:            envOr(get, "ADMIN_BIND", DefaultBind()),
 		Port:            envInt(get, "ADMIN_PORT", 9999, 1, 65535),
 		ScalingMode:     envOr(get, "SCALING_MODE", "fill"),
 		WeatherEnabled:  is("WEATHER_ENABLED", "true"),
@@ -130,6 +131,16 @@ func configFrom(get func(string) string, ffmpeg string) Config {
 		YouTubeURL:      envOr(get, "YOUTUBE_URL", "rtmp://a.rtmp.youtube.com/live2"),
 		Getenv:          get,
 	}
+}
+
+// DefaultBind is where the admin page listens when ADMIN_BIND is not set:
+// every interface inside Docker (the container's port mapping decides who
+// reaches it), this PC only on Windows until the setup wizard opens it up.
+func DefaultBind() string {
+	if runtime.GOOS == "windows" {
+		return "127.0.0.1"
+	}
+	return "0.0.0.0"
 }
 
 func (c Config) env(k, def string) string { return envOr(c.Getenv, k, def) }

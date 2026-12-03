@@ -48,13 +48,21 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin` (`audio.go` is the audio API), `webui.go` (page built into the binary; `/admin_ui.html` still wins when present) | Done: every route, same JSON (checked side by side against the Python server on one config folder), preview FFmpeg and MJPEG stream, bus stills, uploads, secrets. Still to do: CPU, memory and load figures on Windows (Linux reads `/proc`) |
 | `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | Done: same files (`scene_schedule.json`, `presence_rules.json`, `presence_runtime.json`, `ha_state.json`, `ha_status.json`), same MQTT topics, discovery and node id; HA websocket with REST polling fallback; all supervised inside `vantagecam run` |
 | Vertical 9:16 stream (`start.sh` "VERTICAL 9:16", `vertical_stream.py`, vertical relay in `relays.py`, two-room chat in `chat_game.py`) | `internal/pipeline`, `internal/engine`, `internal/relays`, `internal/secrets`, `internal/vertical` | Partly done: settings and status files, `youtube_vertical_key`, `/api/vertical`, snapshot `live_broadcasts`, main broadcast picked by our key's stream, two-room chat game. Still to do: the 9:16 encoder branch, vertical relay path and destination, watchdog keeping every live broadcast public ([issue #13](https://github.com/McGeaverBeaver/VantageCamLive/issues/13)) |
-| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `cmd/...`, `installer/` | To do |
+| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `internal/winfw`, `internal/settings`, `internal/logfile`, `cmd/vantagecam` (`service`, `firewall`, `window`, `tray`), `installer/` | In progress: service (auto start, restarts itself, logs to `vantagecam.log`), firewall rule group, `settings.env`, app window (WebView2) and tray are done. Still to do: setup wizard, installer, Windows CI build |
 | Docker image on the Go build | `Dockerfile` | Last step |
 
 ## Windows notes
 
-- File mode bits do not protect files on Windows. The installer locks the data
-  folder to SYSTEM and Administrators; the service runs as LocalSystem, so
-  `secrets.json` inherits that access.
+- Settings: Docker reads environment variables; Windows reads the same names
+  from `settings.env` in the data folder (the setup wizard writes it). A real
+  environment variable still wins. Secrets never go in that file.
+- File mode bits do not protect files on Windows. The installer lets ordinary
+  users read the data folder (settings, logs) but not write it, and
+  `secrets.json` always gets its own protected access list: SYSTEM,
+  Administrators and the file's owner only.
+- Windows defaults to "this PC only": the admin page listens on 127.0.0.1 and
+  the audio API on 127.0.0.1:9998 unless `ADMIN_BIND` / `AUDIO_API_BIND` say
+  otherwise. Opening it to the home network or the internet also adds rules
+  to the "VantageCam Live" firewall group (`vantagecam firewall apply lan`).
 - Encoders on Windows: NVIDIA NVENC, Intel Quick Sync (via Direct3D 11, needed
   inside a service), AMD AMF, CPU x264. Plan: `https://claude.ai/artifact/DajgffdEN7QMfqWpPNQpwY`.

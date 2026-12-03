@@ -47,8 +47,17 @@ func logger(w io.Writer) func(string) {
 	}
 }
 
-// runEngine is `vantagecam run`: the whole broadcast in one process.
+// runEngine is `vantagecam run`: the whole broadcast in one process, until
+// Ctrl+C or SIGTERM.
 func runEngine(store *secrets.Store, stdout io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runEngineCtx(ctx, store, stdout)
+}
+
+// runEngineCtx runs the broadcast until ctx ends (the Windows service cancels
+// it when Windows stops the service).
+func runEngineCtx(ctx context.Context, store *secrets.Store, stdout io.Writer) int {
 	logf := logger(stdout)
 	logf(fmt.Sprintf("VantageCam Live %s starting", Version))
 
@@ -59,9 +68,6 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 			_ = os.Unsetenv(k)
 		}
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	dir := paths.ConfigDir()
 	files := engine.Files{Dir: dir}
