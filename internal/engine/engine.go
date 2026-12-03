@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/McGeaverBeaver/VantageCamLive/internal/events"
@@ -78,6 +79,14 @@ type Engine struct {
 	outputFails      int
 	cur              Proc
 	lastSimCount     int
+	pub              atomic.Pointer[published]
+}
+
+// published is the broadcast encoder as other goroutines (the watchdog,
+// the WebUI) see it.
+type published struct {
+	p       Proc
+	started time.Time
 }
 
 func (e *Engine) log(format string, a ...any) {
@@ -332,5 +341,26 @@ func (e *Engine) writeEncoderMode() {
 func (e *Engine) writePID(p Proc) {
 	if p != nil {
 		_ = writeAtomic(e.Files.PID(), []byte(strconv.Itoa(p.PID())+"\n"))
+		e.pub.Store(&published{p: p, started: time.Now()})
+	}
+}
+
+// Encoder reports the broadcast encoder: whether it runs, since when, and
+// its last progress. Safe from any goroutine.
+func (e *Engine) Encoder() (running bool, started time.Time, prog Progress) {
+	cur := e.pub.Load()
+	if cur == nil || !alive(cur.p) {
+		return false, time.Time{}, Progress{}
+	}
+	return true, cur.started, cur.p.Progress()
+}
+
+// StopEncoder stops the broadcast encoder politely (the watchdog's restart:
+// it writes restart_hold first, and the supervisor honours it before the
+// relaunch). Safe from any goroutine.
+func (e *Engine) StopEncoder() {
+	if cur := e.pub.Load(); cur != nil && alive(cur.p) {
+		e.log("[Watchdog] Stopping FFmpeg (PID %d) for a managed restart", cur.p.PID())
+		cur.p.Stop(8 * time.Second)
 	}
 }

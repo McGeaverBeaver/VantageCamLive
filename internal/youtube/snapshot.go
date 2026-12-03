@@ -1,0 +1,280 @@
+package youtube
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// Snapshot is one combined poll - broadcast, viewers and ingest health -
+// cached in a file so every consumer shares one API quota.
+type Snapshot struct {
+	At         float64    `json:"at"`
+	Configured bool       `json:"configured"`
+	Available  bool       `json:"available"` // false when the API could not be reached
+	Broadcast  *Broadcast `json:"broadcast"`
+	Ingest     *Ingest    `json:"ingest"`
+	Kind       string     `json:"kind"`
+	Note       string     `json:"note"`
+	IngestNote string     `json:"ingest_note,omitempty"`
+}
+
+// Time is when the snapshot was taken.
+func (s Snapshot) Time() time.Time {
+	sec := int64(s.At)
+	return time.Unix(sec, int64((s.At-float64(sec))*1e9))
+}
+
+// Service wraps a client with the shared snapshot cache.
+type Service struct {
+	Client *Client
+	// SnapshotFile is shared with the WebUI (youtube_snapshot.json).
+	SnapshotFile string
+	// MaxAge is how long a snapshot is served from the file
+	// (YOUTUBE_POLL_SECONDS, 45 s).
+	MaxAge time.Duration
+	// StreamKey returns the configured key (to find our ingest).
+	StreamKey func() string
+
+	mu sync.Mutex
+}
+
+// PollSecondsFromEnv reads YOUTUBE_POLL_SECONDS (default 45).
+func PollSecondsFromEnv() time.Duration {
+	if v, err := strconv.ParseFloat(os.Getenv("YOUTUBE_POLL_SECONDS"), 64); err == nil && v >= 0 {
+		return time.Duration(v * float64(time.Second))
+	}
+	return 45 * time.Second
+}
+
+func (s *Service) key() string {
+	if s.StreamKey == nil {
+		return ""
+	}
+	return s.StreamKey()
+}
+
+func (s *Service) read() *Snapshot {
+	if s.SnapshotFile == "" {
+		return nil
+	}
+	data, err := os.ReadFile(s.SnapshotFile)
+	if err != nil {
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil || raw["at"] == nil {
+		return nil
+	}
+	var snap Snapshot
+	if json.Unmarshal(data, &snap) != nil {
+		return nil
+	}
+	return &snap
+}
+
+func (s *Service) write(snap Snapshot) {
+	if s.SnapshotFile == "" {
+		return
+	}
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	tmp := s.SnapshotFile + ".tmp"
+	if os.WriteFile(tmp, data, 0o644) == nil {
+		_ = os.Rename(tmp, s.SnapshotFile)
+	}
+}
+
+// Invalidate forces the next Snapshot to query YouTube (after a privacy
+// change, a transition, ...).
+func (s *Service) Invalidate() {
+	if s.SnapshotFile != "" {
+		_ = os.Remove(s.SnapshotFile)
+	}
+}
+
+// Snapshot returns the cached poll when it is younger than maxAge (a
+// negative maxAge means s.MaxAge; zero forces a fresh poll). It never fails:
+// Available is false and Note says why when YouTube could not be asked.
+func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
+	if maxAge < 0 {
+		maxAge = s.MaxAge
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Client.now()
+	if cached := s.read(); cached != nil && maxAge > 0 && now.Sub(cached.Time()) < maxAge {
+		return *cached
+	}
+	snap := Snapshot{At: float64(now.UnixNano()) / 1e9, Configured: s.Client.Configured()}
+	if !snap.Configured {
+		snap.Note = "Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and YOUTUBE_REFRESH_TOKEN to control the broadcast from here."
+		return snap
+	}
+	b, err := s.Client.ActiveBroadcast(ctx)
+	if err != nil {
+		ye := AsError(err)
+		snap.Kind, snap.Note = ye.Kind, ye.Message
+		s.write(snap)
+		return snap
+	}
+	if b != nil && b.State == "active" {
+		if v, err := s.Client.Viewers(ctx, b.ID); err == nil {
+			b.Viewers = v
+		}
+	}
+	snap.Broadcast = b
+	if b == nil {
+		snap.Note = "No active or upcoming broadcast on this channel."
+	}
+	snap.Available = true
+	// Ingest health is best effort: it must not hide the broadcast info.
+	if key := s.key(); key != "" {
+		in, err := s.Client.StreamHealth(ctx, key)
+		switch {
+		case err != nil:
+			snap.IngestNote = AsError(err).Message
+		case in == nil:
+			snap.IngestNote = "The configured stream key was not found on this channel."
+		default:
+			snap.Ingest = in
+		}
+	}
+	s.write(snap)
+	return snap
+}
+
+// Receiving lists the healthStatus values that mean YouTube receives usable
+// data ("bad" = data arrives but with problems - still a working ingest).
+var Receiving = []string{"good", "ok", "bad"}
+
+// IsReceiving reports whether health is one of Receiving.
+func IsReceiving(health string) bool { return contains(Receiving, health) }
+
+var goLiveLifecycles = []string{"ready", "created", "testing", "testStarting"}
+
+// Go Live assessment verdicts.
+const (
+	VerdictGoLive      = "go_live"      // transition it now
+	VerdictRebind      = "rebind"       // bound to another stream; bind ours first
+	VerdictStarting    = "starting"     // YouTube is already starting it
+	VerdictNoBroadcast = "no_broadcast" // nothing to transition
+	VerdictNoIngest    = "no_ingest"    // YouTube is not receiving us
+	VerdictWrongState  = "wrong_state"  // Go Live does not apply
+	VerdictLive        = "live"         // diagnostics only
+)
+
+// Assess says whether Go Live can be pressed on this broadcast with this
+// ingest. Shared by the watchdog (decision) and the diagnostics page
+// (explanation), so what the operator reads is what the watchdog does.
+func Assess(b *Broadcast, in *Ingest) (verdict, reason string) {
+	var ing Ingest
+	if in != nil {
+		ing = *in
+	}
+	if !IsReceiving(ing.Health) && ing.StreamStatus != "active" {
+		return VerdictNoIngest, fmt.Sprintf("YouTube reports our stream as %s/%s - nothing to go live with",
+			orDefault(ing.StreamStatus, "unknown"), orDefault(ing.Health, "no health"))
+	}
+	if b == nil {
+		return VerdictNoBroadcast, "YouTube has no active or upcoming broadcast on this channel"
+	}
+	lc := b.Lifecycle
+	if b.State == "active" || lc == "live" || lc == "liveStarting" {
+		v := VerdictWrongState
+		if lc == "liveStarting" {
+			v = VerdictStarting
+		}
+		return v, "broadcast is already " + lc
+	}
+	if !contains(goLiveLifecycles, lc) {
+		return VerdictWrongState, fmt.Sprintf("broadcast '%s' is %s, which Go Live does not apply to", b.Title, lc)
+	}
+	bound, ours := Str(b.BoundStreamID), ing.ID
+	if bound != "" && ours != "" && bound != ours {
+		return VerdictRebind, fmt.Sprintf("broadcast '%s' is bound to stream %s, not to ours (%s)", b.Title, bound, ours)
+	}
+	return VerdictGoLive, fmt.Sprintf("broadcast '%s' is %s and bound to our stream; ingest %s/%s",
+		b.Title, lc, ing.StreamStatus, ing.Health)
+}
+
+// Diagnostics is everything YouTube knows about the channel's live setup,
+// plus the watchdog's verdict on it.
+type Diagnostics struct {
+	At         float64     `json:"at"`
+	Configured bool        `json:"configured"`
+	Available  bool        `json:"available"`
+	Note       string      `json:"note"`
+	Streams    []Stream    `json:"streams"`
+	OurStream  *Stream     `json:"our_stream"`
+	Active     []Broadcast `json:"active"`
+	Upcoming   []Broadcast `json:"upcoming"`
+	Completed  []Broadcast `json:"completed"`
+	Verdict    *string     `json:"verdict"`
+	Reason     string      `json:"reason"`
+}
+
+// Diagnostics costs about 4 quota units and never fails.
+func (s *Service) Diagnostics(ctx context.Context) Diagnostics {
+	now := s.Client.now()
+	out := Diagnostics{At: float64(now.UnixNano()) / 1e9, Streams: []Stream{}, Active: []Broadcast{},
+		Upcoming: []Broadcast{}, Completed: []Broadcast{}}
+	out.Configured = s.Client.Configured()
+	if !out.Configured {
+		out.Note = "YouTube API credentials are not set."
+		return out
+	}
+	key := s.key()
+	streams, err := s.Client.ListStreams(ctx)
+	if err == nil {
+		for i := range streams {
+			if key != "" && streams[i].Key == key {
+				streams[i].IsOurs = true
+				st := streams[i]
+				out.OurStream = &st
+			}
+		}
+		out.Streams = streams
+		for _, b := range []struct {
+			status string
+			n      int
+			dst    *[]Broadcast
+		}{{"active", 3, &out.Active}, {"upcoming", 5, &out.Upcoming}, {"completed", 3, &out.Completed}} {
+			var list []Broadcast
+			if list, err = s.Client.ListBroadcasts(ctx, b.status, b.n); err != nil {
+				break
+			}
+			*b.dst = list
+		}
+	}
+	if err != nil {
+		out.Note = AsError(err).Message
+		return out
+	}
+	out.Available = true
+	if key != "" && out.OurStream == nil {
+		out.Note = "The configured stream key does not belong to any stream on this channel."
+	}
+	var current *Broadcast
+	if len(out.Active) > 0 {
+		current = &out.Active[0]
+	} else if len(out.Upcoming) > 0 {
+		current = &out.Upcoming[0]
+	}
+	var ours *Ingest
+	if out.OurStream != nil {
+		ours = &Ingest{ID: out.OurStream.ID, StreamStatus: Str(out.OurStream.StreamStatus), Health: Str(out.OurStream.Health)}
+	}
+	verdict, reason := Assess(current, ours)
+	if current != nil && current.State == "active" && current.Lifecycle == "live" {
+		verdict, reason = VerdictLive, fmt.Sprintf("'%s' is live", current.Title)
+	}
+	out.Verdict, out.Reason = &verdict, reason
+	return out
+}

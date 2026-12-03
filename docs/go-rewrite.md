@@ -37,8 +37,9 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `relays.py` (MediaMTX config) | `internal/relays` | Done |
 | `rtmp_relay.py` (adds the stream key) | `internal/rtmprelay` | Done (runs in-process) |
 | `start.sh` (supervisor, ffmpeg pipelines, fallback) | `internal/engine`, `internal/pipeline` | Done: direct and local-preview modes, BRB fallback, encoder priority (NVENC/AMF/Quick Sync/VAAPI/x264), GPU step-down; `vantagecam run`. Overlay managers (sponsor rotation, weather refresh) come with the overlay packages |
-| `watchdog.py` | `internal/watchdog` | To do |
-| `youtube_api.py`, `ingest_probe.py` | `internal/youtube` | To do |
+| `watchdog.py` | `internal/watchdog`, `internal/notify` (Discord) | Done: runs inside `vantagecam run`; talks to the engine directly instead of PID files and signals, still writes `restart_hold` and `watchdog_state.json` |
+| `youtube_api.py` | `internal/youtube` | Done (same `youtube_snapshot.json` cache) |
+| `ingest_probe.py` | `internal/ingest` | Done: boot preflight and the refused-publish diagnosis |
 | `weather.py` (overlay + alerts) | `internal/weather`, `internal/overlay` | To do |
 | `overlay_layout.py` | `internal/layout` | Done |
 | `sponsors.py`, `scenes.py`, `sun_times.py` | `internal/sponsors`, `internal/scenes`, `internal/sun` | To do |
