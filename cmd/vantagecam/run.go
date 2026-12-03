@@ -17,12 +17,17 @@ import (
 	"github.com/McGeaverBeaver/VantageCamLive/internal/ingest"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/layout"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/notify"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/overlays"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/redact"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/relays"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/rtmprelay"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/scenes"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/sponsors"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/sun"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/watchdog"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/weather"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/youtube"
 )
 
@@ -85,6 +90,7 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 			}
 		}()
 	}
+	wireOverlays(e, dir, logf)
 	if wd := newWatchdog(store, e, dir, logf); wd != nil {
 		logf("--- Starting Self-Healing Watchdog ---")
 		go wd.Run(ctx)
@@ -95,6 +101,55 @@ func runEngine(store *secrets.Store, stdout io.Writer) int {
 	}
 	logf("Shutting down...")
 	return 0
+}
+
+// wireOverlays connects the scenes library (BRB card and the on-air layer)
+// and the background overlay loops: sponsors, weather and alerts, and the
+// sunrise/sunset switch.
+func wireOverlays(e *engine.Engine, dir string, logf func(string)) {
+	lf := func(format string, a ...any) { logf(fmt.Sprintf(format, a...)) }
+	lib := &scenes.Library{Dir: dir, Location: os.Getenv("WEATHER_LOCATION")}
+	wx := &weather.Service{Cfg: weather.ConfigFromEnv(), IconDir: filepath.Join(dir, "weather_icons"), Logf: logf}
+	e.Hooks.PrepareOverlays = func() {
+		if _, err := lib.Init(); err != nil {
+			lf("[Scenes] %v", err)
+		}
+	}
+	e.Hooks.EnsureFallback = func(path string, w, h int) error {
+		// Scenes own the BRB artwork, so the operator can restyle it; the
+		// built-in card stays as the safety net.
+		if _, err := lib.Init(); err == nil {
+			if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+				return nil
+			}
+		}
+		logf("[Scenes] Scene render unavailable - using the built-in BRB card")
+		return wx.Fallback(path, w, h, "")
+	}
+	sr := &sun.Resolver{Cfg: sun.ConfigFromEnv(), Dir: dir}
+	m := &overlays.Manager{
+		Cfg:      overlays.ConfigFromEnv(),
+		Files:    e.Files,
+		Layout:   e.Layout,
+		Sponsors: &sponsors.Store{Dir: dir},
+		Sun:      sr,
+		Weather:  wx,
+		Logf:     lf,
+		Event: func(typ, msg, level string) {
+			if e.Events != nil {
+				e.Events.Record(typ, msg, level)
+			}
+		},
+	}
+	e.Hooks.Background = func(ctx context.Context) {
+		if sr.Cfg.Source == "sun" {
+			mode, source := sr.WriteMode(ctx)
+			lf("Day/night source: sunrise-sunset (currently %s (%s))", mode, source)
+		} else {
+			lf("Day/night source: fixed clock (%d:00-%d:00)", sr.Cfg.DayStartHour, sr.Cfg.DayEndHour)
+		}
+		go m.Run(ctx)
+	}
 }
 
 // YouTubeService is the API client and the snapshot cache shared with the

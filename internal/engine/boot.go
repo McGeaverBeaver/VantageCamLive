@@ -56,6 +56,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	l := e.Layout.Sync()
 	e.log("Overlay layout: %s", layoutSummary(l))
 	e.ensureAssets(l)
+	if e.Hooks.Background != nil {
+		e.Hooks.Background(ctx)
+	}
 
 	direct := f.HasYouTubeKey && !e.Cfg.EnableLocal
 	e.log("--- Configuring Stream Output ---")

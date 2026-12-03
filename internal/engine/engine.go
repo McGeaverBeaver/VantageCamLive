@@ -45,6 +45,9 @@ type Hooks struct {
 	EnsureFallback func(path string, w, h int) error
 	// IngestDiagnosis explains a refused publish layer by layer.
 	IngestDiagnosis func() []string
+	// Background starts the overlay managers once the overlay files exist
+	// (start.sh's "background managers"). It must return promptly.
+	Background func(ctx context.Context)
 }
 
 // Engine supervises the broadcast.
