@@ -1507,6 +1507,14 @@ class Daemon:
             import chat_game
             chat_id, reason = chat_game.ready(settings)
             set_status(chat_note=reason)
+            # say once in the log why quizzes stopped being scored in chat
+            # (a used-up quota budget is otherwise silent)
+            if reason != getattr(self, "chat_reason", ""):
+                if reason and reason != "off":
+                    log(f"Chat game paused: {reason}")
+                elif not reason and getattr(self, "chat_reason", ""):
+                    log("Chat game playing again")
+                self.chat_reason = reason
             return chat_id
         except Exception as e:
             set_status(chat_note=f"chat game: {e}")
