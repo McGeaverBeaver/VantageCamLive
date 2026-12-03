@@ -234,6 +234,42 @@ class ChatGameTest(unittest.TestCase):
         self.G.play_round(QUIZ, ["wide", "tall"], T0 + 100, T0 + 140, self.settings, yt=yt, now=T0 + 140)
         self.assertEqual(yt.calls[2:], [("wide", "t-wide"), ("tall", "t-tall")])
 
+    def test_result_is_posted_only_where_somebody_answered(self):
+        class TwoRooms(FakeYT):
+            def __init__(self, rooms):
+                super().__init__([])
+                self.rooms, self.sent_to = rooms, []
+
+            def list_chat_messages(self, chat_id, page_token=None, max_results=2000):
+                return {"items": self.rooms[chat_id], "nextPageToken": "t-" + chat_id}
+
+            def send_chat_message(self, chat_id, text):
+                self.sent_to.append(chat_id)
+                self.sent.append(text)
+        yt = TwoRooms({"wide": [], "tall": [dict(msg("u1", "Ann", "B", T0 + 5), id="m1")]})
+        r = self.G.play_round(QUIZ, ["wide", "tall"], T0, T0 + 40, self.settings, yt=yt, now=T0 + 40)
+        self.assertEqual((r["answers"], r["posted_rooms"]), (1, 1))
+        self.assertEqual(yt.sent_to, ["tall"])
+        self.assertEqual(self.G.quota_used(now=T0 + 40), 5 + 5 + 50)
+
+    def test_a_room_without_viewers_is_not_read(self):
+        class YT:
+            def __init__(self, tall_viewers, wide_viewers=4):
+                self.t, self.w = tall_viewers, wide_viewers
+
+            def snapshot(self, max_age=None):
+                return {"configured": True, "available": True,
+                        "broadcast": {"id": "w", "state": "active", "live_chat_id": "wide", "viewers": self.w},
+                        "live_broadcasts": [{"id": "w", "live_chat_id": "wide", "viewers": self.w},
+                                            {"id": "t", "live_chat_id": "tall", "viewers": self.t}]}
+        self.assertEqual(self.G.chat_targets(self.settings, YT(0))[0], ["wide"])
+        # unknown viewer count: still read
+        self.assertEqual(self.G.chat_targets(self.settings, YT(None))[0], ["wide", "tall"])
+        # only the vertical one is watched
+        self.assertEqual(self.G.chat_targets(self.settings, YT(2, 0))[0], ["tall"])
+        # nobody anywhere: the game waits
+        self.assertIsNone(self.G.ready(self.settings, now=T0, yt_module=YT(0, 0))[0])
+
     def test_a_failing_second_room_does_not_spoil_the_round(self):
         class Flaky(FakeYT):
             def list_chat_messages(self, chat_id, page_token=None, max_results=2000):

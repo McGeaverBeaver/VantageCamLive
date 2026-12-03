@@ -23,8 +23,9 @@ Two broadcasts (the 16:9 one and the vertical 9:16 one, see vertical_stream.py)
 have two chat rooms. With chat_all_broadcasts on (default) the game reads
 every live broadcast on the channel, plus an optional extra broadcast by video
 id (chat_extra_video_id); answers from all rooms are scored together (a viewer
-in both counts once) and the result is posted in every room. Each extra room
-costs one more list and one more insert per quiz.
+in both counts once) and the result is posted in each room somebody answered
+in. A room YouTube reports no viewers for is not read. Each extra room costs
+one more list per quiz, and one more insert when somebody answered there.
 
 Chat text is untrusted. Only a single answer letter (or the exact choice
 text) is ever read from a message; names are cleaned before they are drawn.
@@ -213,6 +214,22 @@ def collect_answers(messages, choices, start, end):
     for when, cid, name, idx in rows:
         final[cid] = (when, cid, name, idx)
     return [(cid, name, idx, when) for when, cid, name, idx in sorted(final.values())]
+
+
+def rooms_answered(messages, answers):
+    """The chat rooms the counted answers came from (messages are tagged with
+    their room when read)."""
+    wanted = {(cid, when) for cid, _name, _idx, when in answers}
+    rooms = set()
+    for m in messages:
+        sn = (m or {}).get("snippet") or {}
+        author = (m or {}).get("authorDetails") or {}
+        cid = author.get("channelId") or sn.get("authorChannelId")
+        if (cid, parse_time(sn.get("publishedAt"))) in wanted:
+            room = m.get("_room") or sn.get("liveChatId")
+            if room:
+                rooms.add(room)
+    return rooms
 
 
 # ==============================================================================
@@ -427,6 +444,11 @@ def chat_targets(settings, yt_module=None, now=None):
         seen.add(cid)
         ids.append(cid)
         counts.append(viewers)
+    # A room nobody is watching (often the vertical one) is not worth a read
+    # on every quiz: skip it while another room has (or may have) viewers
+    if any(v != 0 for v in counts):
+        kept = [(c, v) for c, v in zip(ids, counts) if v != 0]
+        ids, counts = [c for c, _ in kept], [v for _, v in kept]
     if not ids:
         return [], None, reason or "no live broadcast"
     known = [v for v in counts if isinstance(v, int)]
@@ -560,7 +582,11 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
                 errors.append("quota budget used up before every chat was read")
                 break
             try:
-                _remember(fetch_messages(room, yt, now), closed_at)
+                msgs = fetch_messages(room, yt, now)
+                for m in msgs:
+                    if isinstance(m, dict):
+                        m.setdefault("_room", room)
+                _remember(msgs, closed_at)
             except Exception as e:
                 # the main room failing is fatal for the round, an extra one not
                 if i == 0:
@@ -579,7 +605,10 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
                       window=round(closed_at - start, 1))
         if settings.get("chat_replies", True):
             text = compose_message(item, summary, settings, rng)
-            for i, room in enumerate(rooms if text else []):
+            # Post only in the chats where somebody answered (50 units each)
+            played = rooms_answered(_recent, answers)
+            post_to = [r for r in rooms if r in played] or rooms
+            for i, room in enumerate(post_to if text else []):
                 if quota_left(settings, now=now) < COST_INSERT:
                     errors.append("result not posted" + (" in every chat" if i else "")
                                   + ": quota budget for today is used up")

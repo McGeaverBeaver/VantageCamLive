@@ -599,6 +599,39 @@ func (g *Game) extraRoom(ctx context.Context, set Settings, now time.Time) (stri
 	return youtube.Str(chatID), viewers
 }
 
+// RoomsAnswered is the set of chat rooms the counted answers came from
+// (messages are tagged with their room when read).
+func RoomsAnswered(messages []map[string]any, answers []Answer) map[string]bool {
+	type key struct {
+		cid string
+		at  float64
+	}
+	wanted := map[key]bool{}
+	for _, a := range answers {
+		wanted[key{a.ChannelID, a.At}] = true
+	}
+	rooms := map[string]bool{}
+	for _, msg := range messages {
+		sn, author := m(msg["snippet"]), m(msg["authorDetails"])
+		cid := str(author["channelId"])
+		if cid == "" {
+			cid = str(sn["authorChannelId"])
+		}
+		when, ok := parseTime(sn["publishedAt"])
+		if !ok || !wanted[key{cid, when}] {
+			continue
+		}
+		room := str(msg["_room"])
+		if room == "" {
+			room = str(sn["liveChatId"])
+		}
+		if room != "" {
+			rooms[room] = true
+		}
+	}
+	return rooms
+}
+
 // Targets returns the live chat ids (the main broadcast's room first) and
 // the total viewers (nil when YouTube reports none); empty with a reason
 // when the game cannot run now.
@@ -651,6 +684,24 @@ func (g *Game) Targets(ctx context.Context, set Settings, now time.Time) ([]stri
 			ids = append(ids, r.id)
 			counts = append(counts, r.viewers)
 		}
+	}
+	// A room nobody is watching (often the vertical one) is not worth a read
+	// on every quiz: skip it while another room has (or may have) viewers
+	watched := false
+	for _, c := range counts {
+		if c == nil || *c != 0 {
+			watched = true
+		}
+	}
+	if watched {
+		var keptIDs []string
+		var keptCounts []*int
+		for i, c := range counts {
+			if c == nil || *c != 0 {
+				keptIDs, keptCounts = append(keptIDs, ids[i]), append(keptCounts, c)
+			}
+		}
+		ids, counts = keptIDs, keptCounts
 	}
 	if len(ids) == 0 {
 		if reason == "" {
@@ -805,11 +856,19 @@ func (g *Game) PlayRound(ctx context.Context, it Item, rooms []string, shownAt, 
 				errs = append(errs, "second chat: "+errMsg(err))
 				continue
 			}
+			for _, msg := range msgs {
+				if msg != nil {
+					if _, ok := msg["_room"]; !ok {
+						msg["_room"] = room
+					}
+				}
+			}
 			g.remember(msgs, closedAt)
 		}
 		start := max(shownAt, g.lastClosed) // never count one message for two quizzes
 		g.lastClosed = closedAt
-		sum := g.Store.ScoreRound(CollectAnswers(g.recent, it.Choices, start, closedAt), it.Answer, now)
+		answers := CollectAnswers(g.recent, it.Choices, start, closedAt)
+		sum := g.Store.ScoreRound(answers, it.Answer, now)
 		rec.Answers, rec.Correct = sum.Answers, len(sum.Winners)
 		if !set.ChatReplies {
 			return nil
@@ -818,7 +877,18 @@ func (g *Game) PlayRound(ctx context.Context, it Item, rooms []string, shownAt, 
 		if text == "" {
 			return nil
 		}
-		for i, room := range rooms {
+		// Post only in the chats where somebody answered (50 units each)
+		played := RoomsAnswered(g.recent, answers)
+		var postTo []string
+		for _, r := range rooms {
+			if played[r] {
+				postTo = append(postTo, r)
+			}
+		}
+		if len(postTo) == 0 {
+			postTo = rooms
+		}
+		for i, room := range postTo {
 			if g.Store.QuotaLeft(set, now) < CostInsert {
 				e := "result not posted: quota budget for today is used up"
 				if i > 0 {

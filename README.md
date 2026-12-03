@@ -448,7 +448,8 @@ shows), scales it to 1080x1920 (or leaves it at 810x1440) and encodes it with th
   page): YouTube often creates the second broadcast unlisted; whenever the two differ, the
   vertical one is set to match the primary, including after the watchdog's outage visibility.
 - **Trivia chat game:** with two broadcasts there are two chats. The game reads answers from
-  every live broadcast's chat (a viewer in both counts once) and posts the result in both. An
+  every live broadcast's chat (a viewer in both counts once) and posts the result in each chat
+  where somebody answered. A chat YouTube reports no viewers for is skipped, to save quota. An
   extra broadcast can also be named by video ID (Lake Facts → Chat game).
 - Needs direct-to-YouTube mode (`ENABLE_LOCAL_STREAM=false`).
 - With `SCALING_MODE=fit` and a wide camera, the 9:16 frame shows the camera band with your

@@ -144,8 +144,9 @@ func TestRoundAcrossTwoRooms(t *testing.T) {
 	// The vertical room's post failing is not fatal for the round
 	yt.failSend = map[string]bool{"chat-vert": true}
 	yt.messages["chat-main"] = append(yt.messages["chat-main"], msg("9", "c9", "Eve", "a", t0.Add(40*time.Second)))
+	yt.messages["chat-vert"] = append(yt.messages["chat-vert"], msg("8", "c8", "Gus", "a", t0.Add(41*time.Second)))
 	r = g.PlayRound(context.Background(), it, rooms, float64(t0.Unix()+35), float64(t0.Unix()+60), set, t0)
-	if r.PostedRooms != 1 || r.Error != "second chat: chat ended" || r.Answers != 1 {
+	if r.PostedRooms != 1 || r.Error != "second chat: chat ended" || r.Answers != 2 {
 		t.Fatalf("%+v", r)
 	}
 	// Nobody watching: no round
@@ -164,4 +165,49 @@ func TestRoundAcrossTwoRooms(t *testing.T) {
 		t.Error("state not saved")
 	}
 	_ = errors.New
+}
+
+func TestRoundPostsOnlyWhereAnswered(t *testing.T) {
+	st := newStore(t)
+	set := Sanitize(map[string]any{"chat_enabled": true})
+	yt := &fakeYT{messages: map[string][]map[string]any{
+		"chat-vert": {msg("1", "c1", "Ann", "a", t0.Add(time.Second))},
+	}}
+	g := &Game{Store: st, YT: yt, Rand: rand.New(rand.NewSource(1))}
+	it := Item{Kind: "quiz", Question: "Q?", Choices: []string{"x", "y"}, Answer: 0}
+	r := g.PlayRound(context.Background(), it, []string{"chat-main", "chat-vert"}, float64(t0.Unix()), float64(t0.Unix()+30), set, t0)
+	if r.PostedRooms != 1 || yt.sent["chat-vert"] == "" || yt.sent["chat-main"] != "" {
+		t.Fatalf("%+v %v", r, yt.sent)
+	}
+	if used := st.QuotaUsed(t0); used != 2*CostList+CostInsert {
+		t.Fatalf("quota %d", used)
+	}
+}
+
+func TestTargetsSkipRoomsWithoutViewers(t *testing.T) {
+	set := Sanitize(map[string]any{"chat_enabled": true})
+	targets := func(mainV, vertV *int) []string {
+		main := &youtube.Broadcast{ID: "b1", State: "active", LiveChatID: ptr("chat-main"), Viewers: mainV}
+		yt := &fakeYT{snap: youtube.Snapshot{Configured: true, Available: true, Broadcast: main,
+			LiveBroadcasts: []youtube.LiveBroadcast{{ID: "b1", LiveChatID: ptr("chat-main"), Viewers: mainV},
+				{ID: "v1", LiveChatID: ptr("chat-vert"), Viewers: vertV}}}}
+		g := &Game{Store: newStore(t), YT: yt}
+		ids, _, _ := g.Targets(context.Background(), set, t0)
+		return ids
+	}
+	for _, c := range []struct {
+		main, vert *int
+		want       string
+	}{{ptr(4), ptr(0), "chat-main"}, {ptr(4), nil, "chat-main,chat-vert"}, {ptr(0), ptr(2), "chat-vert"}, {ptr(0), ptr(0), "chat-main,chat-vert"}} {
+		if got := strings.Join(targets(c.main, c.vert), ","); got != c.want {
+			t.Errorf("main %v vert %v: %s, want %s", *ptrOr(c.main), *ptrOr(c.vert), got, c.want)
+		}
+	}
+}
+
+func ptrOr(p *int) *int {
+	if p == nil {
+		return ptr(-1)
+	}
+	return p
 }
