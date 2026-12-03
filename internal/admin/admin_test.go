@@ -358,6 +358,18 @@ func TestScheduleRulesVerticalAndFacts(t *testing.T) {
 	if v := s.Vertical.Load(); !v.Enabled || v.BitrateKbps != 20000 || v.Resolution != "1080x1920" {
 		t.Fatalf("%+v", v)
 	}
+	// The visibility switch alone (YouTube > Broadcasts) saves without
+	// touching the encoder
+	rec, m = do(t, h, "POST", "/api/vertical", `{"follow_privacy":false}`, true, "")
+	if rec.Code != 200 || m["message"] != "Saved - the vertical broadcast's visibility is set separately." {
+		t.Fatalf("%d %v", rec.Code, m)
+	}
+	if v := s.Vertical.Load(); !v.Enabled || v.FollowPrivacy || v.BitrateKbps != 20000 {
+		t.Fatalf("%+v", v)
+	}
+	if rec, _ := do(t, h, "POST", "/api/youtube/privacy", `{"privacy":"public","target":"sideways"}`, true, ""); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
 	rec, m = do(t, h, "POST", "/api/facts/settings", `{"lake_name":"Lake Simcoe","enabled":true}`, true, "")
 	if rec.Code != 200 || !strings.Contains(m["message"].(string), "New lake") {
 		t.Fatalf("%d %v", rec.Code, m)

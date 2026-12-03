@@ -219,6 +219,12 @@
   .preview-stats a { color: var(--accent); }
   .yt-frame { position: relative; width: 100%; aspect-ratio: 16/9; background: #000;
               border-radius: 8px; overflow: hidden; }
+  .yt-frame.tall { aspect-ratio: 9/16; width: min(100%, 340px); margin: 0 auto; }
+  .bc-cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+  .bc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bc-links { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .bc-links a { color: var(--accent); text-decoration: none; }
+  .bc-follow { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 13px; }
   .yt-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   .yt-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column;
                     align-items: center; justify-content: center; gap: 10px; text-align: center;
@@ -993,12 +999,57 @@
     </div>
   </section>
 
+  <section class="view" id="view-youtube">
+    <div class="view-head"><h1>YouTube broadcasts</h1><p>What is on YouTube right now, for the primary 16:9 feed and the vertical 9:16 feed.</p></div>
+    <div class="bc-cards">
+      <div class="panel" style="margin-bottom:0">
+        <div class="panel-head"><h2>&#128250; Primary feed (16:9)</h2><span class="spacer"></span>
+          <span class="pill" id="bcPrimaryPill">&hellip;</span></div>
+        <div class="panel-body">
+          <div id="bcPrimaryInfo" class="yt-box" style="margin-top:0"></div>
+          <div class="privacy-row" id="bcPrimaryPrivacy" style="display:none">
+            <label>Visibility</label>
+            <div class="seg" data-target="primary">
+              <button data-privacy="public">&#127758; Public</button>
+              <button data-privacy="unlisted">&#128279; Unlisted</button>
+              <button data-privacy="private">&#128274; Private</button>
+            </div>
+          </div>
+          <div class="bc-links" id="bcPrimaryLinks"></div>
+          <div class="yt-frame" id="bcPrimaryFrame" style="margin-top:12px;display:none"></div>
+        </div>
+      </div>
+      <div class="panel" style="margin-bottom:0" id="bcVerticalPanel">
+        <div class="panel-head"><h2>&#128241; Vertical feed (9:16)</h2><span class="spacer"></span>
+          <span class="pill" id="bcVerticalPill">&hellip;</span></div>
+        <div class="panel-body">
+          <div id="bcVerticalInfo" class="yt-box" style="margin-top:0"></div>
+          <div class="privacy-row" id="bcVerticalPrivacy" style="display:none">
+            <label>Visibility</label>
+            <div class="seg" data-target="vertical">
+              <button data-privacy="public">&#127758; Public</button>
+              <button data-privacy="unlisted">&#128279; Unlisted</button>
+              <button data-privacy="private">&#128274; Private</button>
+            </div>
+          </div>
+          <label class="bc-follow" id="bcFollowRow" style="display:none">
+            <span class="sw"><input type="checkbox" id="bcFollow"><i></i></span>
+            <span>Follow the primary's visibility <span class="muted">(when the primary goes public, unlisted or private, the vertical broadcast matches it)</span></span></label>
+          <div class="bc-links" id="bcVerticalLinks"></div>
+          <div class="yt-frame tall" id="bcVerticalFrame" style="margin-top:12px;display:none"></div>
+        </div>
+      </div>
+    </div>
+    <p class="muted" style="margin-top:12px" id="bcNote">Players are not loaded automatically: each one pulls the full stream over your connection.
+      Status comes from the YouTube API and refreshes about every 45 seconds.</p>
+  </section>
+
   <section class="view" id="view-stream">
-    <div class="view-head"><h1>YouTube stream</h1><p>How the main stream is being sent.</p></div>
+    <div class="view-head"><h1>Primary feed</h1><p>How the main 16:9 stream is being sent.</p></div>
     <div class="panel">
       <div class="panel-head"><h2>&#128225; Main 16:9 stream</h2></div>
       <div class="panel-body">
-        <p class="muted" style="margin:0 0 10px">Start, stop and visibility live on <a href="#dashboard">Home</a>. The stream key and YouTube sign-in are under <a href="#settings">System &rsaquo; Settings</a>.</p>
+        <p class="muted" style="margin:0 0 10px">Start and stop live on <a href="#dashboard">Home</a>, visibility and the YouTube player on <a href="#youtube">YouTube &rsaquo; Broadcasts</a>. The stream key and YouTube sign-in are under <a href="#settings">System &rsaquo; Settings</a>.</p>
         <table class="kv" id="tblStream"></table>
       </div>
     </div>
@@ -1027,7 +1078,7 @@
   </section>
 
   <section class="view" id="view-vertical">
-    <div class="view-head"><h1>Vertical 9:16 stream</h1><p>An optional second stream for phones (YouTube Shorts style), sent alongside the main one.</p></div>
+    <div class="view-head"><h1>Vertical feed</h1><p>An optional second 9:16 stream for phones, sent alongside the main one. Its YouTube status and visibility are on <a href="#youtube">YouTube &rsaquo; Broadcasts</a>.</p></div>
     <div class="panel" id="vsPanel">
       <div class="panel-head"><h2>&#128241; Vertical Stream (9:16)</h2><span class="spacer"></span>
         <span class="pill" id="vsPill">&hellip;</span>
@@ -1224,12 +1275,12 @@ const SECTIONS = [
   { id: "home", label: "Home", ico: "&#127968;", pages: [["dashboard", "Home"]] },
   { id: "onair", label: "On Air", ico: "&#127916;", pages: [["broadcast", "Scenes"], ["automation", "Automatic"]] },
   { id: "overlays", label: "Overlays", ico: "&#127912;", pages: [["layout", "Layout"], ["weather", "Weather"], ["sponsors", "Sponsors"], ["facts", "Lake Facts"]] },
-  { id: "streams", label: "Streams", ico: "&#128225;", pages: [["stream", "YouTube"], ["vertical", "Vertical 9:16"], ["audio", "Audio"]] },
+  { id: "youtube", label: "YouTube", ico: "&#128225;", pages: [["youtube", "Broadcasts"], ["stream", "Primary feed"], ["vertical", "Vertical feed"], ["audio", "Audio"]] },
   { id: "system", label: "System", ico: "&#9881;", pages: [["health", "Health"], ["diagnostics", "Diagnostics"], ["logs", "Logs"], ["homeassistant", "Home Assistant"], ["settings", "Settings"]] },
 ];
 const VIEWS = SECTIONS.flatMap(sec => sec.pages.map(pg => pg[0]));
 // Old bookmarks keep working
-const VIEW_ALIASES = { schedule: "sponsors" };
+const VIEW_ALIASES = { schedule: "sponsors", broadcasts: "youtube" };
 const sectionOf = v => SECTIONS.find(sec => sec.pages.some(pg => pg[0] === v));
 const lastPage = {};
 (function buildNav() {
@@ -1279,6 +1330,7 @@ function lazyLoad(name) {
   if (name === "broadcast") loadScenes();
   else if (name === "automation") { loadScenes(); loadHA(); }
   else if (name === "vertical") loadVertical();
+  else if (name === "youtube") { loadVertical(true); renderBroadcasts(); }
   else if (name === "stream") loadEncoder();
   else if (name === "homeassistant") loadHA();
   else if (name === "sponsors") { loadAds(); loadSchedule(); }
@@ -1310,6 +1362,7 @@ function renderStatus(s) {
   // step so Home's banner and Camera/Away switch are right without the stills.
   if (sceneState && s.program && s.program.program) sceneState.program = s.program.program;
   renderYouTubeOutput(s.youtube);
+  renderBroadcasts();
   renderBuses({ images: false });   // keep labels/captions/banner in step with status
 
   const pillStream = $("pillStream");
@@ -1558,16 +1611,21 @@ $("btnStreamStop").addEventListener("click", () => broadcastAction("/api/stream/
 $("btnStreamRestart").addEventListener("click", () => broadcastAction("/api/stream/restart",
   "Restart the broadcast encoder?\nViewers may see a brief interruption."));
 
-document.querySelectorAll("#privacySeg button").forEach(b => b.addEventListener("click", async () => {
-  const want = b.dataset.privacy;
-  if (want === "public" && !confirm("Make this broadcast PUBLIC?\nIt becomes visible to everyone on your channel.")) return;
-  document.querySelectorAll("#privacySeg button").forEach(x => x.disabled = true);
+// Visibility buttons: Home (primary) and YouTube > Broadcasts (one set per broadcast)
+document.querySelectorAll("#privacySeg button, .seg[data-target] button").forEach(b => b.addEventListener("click", async () => {
+  const want = b.dataset.privacy, seg = b.parentElement;
+  const target = seg.dataset.target || "primary";
+  const what = target === "vertical" ? "the vertical broadcast" : "this broadcast";
+  if (want === "public" && !confirm(`Make ${what} PUBLIC?\nIt becomes visible to everyone on your channel.`)) return;
+  const all = document.querySelectorAll("#privacySeg button, .seg[data-target] button");
+  all.forEach(x => x.disabled = true);
   try { toast((await api("/api/youtube/privacy", { method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ privacy: want }) })).message); }
+        body: JSON.stringify({ privacy: want, target }) })).message); }
   catch (e) { toast(e.message, true); }
-  document.querySelectorAll("#privacySeg button").forEach(x => x.disabled = false);
-  setTimeout(refreshStatus, 400);
+  all.forEach(x => x.disabled = false);
+  setTimeout(() => refreshStatus(), 400);
+  setTimeout(async () => { try { statusData.youtube = await api("/api/youtube/broadcast"); renderBroadcasts(); } catch (e) {} }, 1200);
 }));
 
 // ---------- destination monitor: the real YouTube output ----------
@@ -1996,7 +2054,7 @@ function renderVertical(fill) {
   $("vsInfo").innerHTML = kvHtml(rows);
 }
 async function loadVertical(quiet) {
-  try { vs = await api("/api/vertical"); renderVertical($("vsDirty").style.display === "none"); }
+  try { vs = await api("/api/vertical"); renderVertical($("vsDirty").style.display === "none"); renderBroadcasts(); }
   catch (e) { if (!quiet) toast("Vertical stream: " + e.message, true); }
 }
 setInterval(() => { if (viewOpen("vertical")) loadVertical(true); }, 5000);
@@ -2026,7 +2084,7 @@ $("btnVsKey").addEventListener("click", async () => {
   } catch (e) { toast("Key not saved: " + e.message, true); }
 });
 
-// ---------- video encoder (Streams > YouTube) ----------
+// ---------- video encoder (YouTube > Primary feed) ----------
 let enc = null;
 function encDetail() {
   const o = enc && enc.options.find(x => x.id === $("encChoice").value);
@@ -2085,6 +2143,94 @@ $("btnEncTest").addEventListener("click", async () => {
   } catch (e) { $("encMsg").textContent = ""; toast("Encoder test failed: " + e.message, true); }
   btn.disabled = false;
 });
+
+// ---------- YouTube > Broadcasts: primary + vertical, side by side ----------
+const bcLoaded = { primary: null, vertical: null };   // video id in each player
+function bcIngestText(ing) {
+  if (!ing) return "";
+  const h = ing.health || ing.stream_status || "unknown";
+  const words = { good: "receiving, healthy", ok: "receiving", bad: "receiving with problems", noData: "no data arriving" }[h] || h;
+  const cls = (h === "good" || h === "ok") ? "ok" : (h === "bad" ? "" : "bad");
+  return `<div style="margin-top:8px;font-size:12px">YouTube ingest: <span class="${cls}">${esc(words)}</span>` +
+    (ing.reasons && ing.reasons.length ? ` <span class="muted">(${esc(ing.reasons.join("; "))})</span>` : "") + "</div>";
+}
+function bcCard(which, b, ingest, note, extraHtml) {
+  const P = which === "primary" ? "bcPrimary" : "bcVertical";
+  const pill = $(P + "Pill"), info = $(P + "Info"), priv = $(P + "Privacy"), links = $(P + "Links"), frame = $(P + "Frame");
+  if (!b) {
+    pill.textContent = "NO BROADCAST"; pill.className = "pill";
+    info.innerHTML = `<span class="muted">${esc(note || "No active or upcoming broadcast.")}</span>` + bcIngestText(ingest) + (extraHtml || "");
+    priv.style.display = "none"; links.innerHTML = "";
+    frame.style.display = "none"; frame.innerHTML = ""; bcLoaded[which] = null;
+    return;
+  }
+  const live = b.state === "active";
+  pill.textContent = live ? "LIVE" : "UPCOMING"; pill.className = "pill " + (live ? "live" : "warn");
+  info.innerHTML = `<div class="yt-title">${esc(b.title || "(untitled broadcast)")}</div>` +
+    `<div class="muted" style="font-size:12px">${esc(b.privacy || "")}${b.lifecycle ? " · " + esc(b.lifecycle) : ""}</div>` +
+    (b.viewers != null ? `<div style="margin-top:6px"><span class="yt-viewers">${b.viewers}</span><span class="muted"> watching now</span></div>` : "") +
+    bcIngestText(ingest) + (extraHtml || "");
+  priv.style.display = "flex";
+  priv.querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.privacy === b.privacy));
+  if (links.dataset.vid !== b.id) {
+    links.dataset.vid = b.id;
+    links.innerHTML = `<a href="${esc(b.watch_url)}" target="_blank" rel="noopener">&#8599; Open on YouTube</a>` +
+      `<button data-copy="${esc(b.watch_url)}">&#128203; Copy link</button>` +
+      `<button data-player="${which}">&#9654; Load player</button>`;
+  }
+  if (bcLoaded[which] && bcLoaded[which] !== b.id) { frame.innerHTML = ""; frame.style.display = "none"; bcLoaded[which] = null; }
+}
+function renderBroadcasts() {
+  if (!viewOpen("youtube")) return;
+  const yt = statusData && statusData.youtube;
+  const vsOn = !!(vs && vs.settings && vs.settings.enabled);
+  $("bcVerticalPanel").style.display = vsOn ? "" : "none";
+  if (!yt || !yt.configured || !yt.available) {
+    const why = !yt ? "Waiting for status…" : !yt.configured
+      ? "Set up the YouTube API (System › Settings) to see the broadcasts here." : "YouTube API unavailable: " + (yt.note || "");
+    bcCard("primary", null, null, why);
+    if (vsOn) bcCard("vertical", null, null, why);
+    return;
+  }
+  bcCard("primary", yt.broadcast, yt.ingest, yt.note);
+  if (!vsOn) return;
+  const v = yt.vertical || {};
+  const fwd = vs.status || {};
+  const feed = `<div style="margin-top:8px;font-size:12px">Our vertical feed: <b>${esc(fwd.label || fwd.state || "unknown")}</b>` +
+    (fwd.note ? ` <span class="muted">${esc(fwd.note)}</span>` : "") + "</div>" +
+    (v.sync_note ? `<div style="margin-top:6px;font-size:12px;color:var(--orange)">${esc(v.sync_note)}</div>` : "");
+  bcCard("vertical", v.broadcast, v.ingest,
+    yt.vertical ? v.note : "This version does not report the vertical broadcast separately yet.", feed);
+  $("bcFollowRow").style.display = "flex";
+  $("bcFollow").checked = vs.settings.follow_privacy !== false;
+}
+$("view-youtube").addEventListener("click", async (ev) => {
+  const t = ev.target.closest("button");
+  if (!t) return;
+  if (t.dataset.copy) {
+    try { await navigator.clipboard.writeText(t.dataset.copy); toast("Link copied"); }
+    catch (e) { prompt("Copy the link:", t.dataset.copy); }
+  } else if (t.dataset.player) {
+    const which = t.dataset.player, yt = statusData && statusData.youtube;
+    const b = which === "primary" ? yt && yt.broadcast : yt && yt.vertical && yt.vertical.broadcast;
+    const frame = $(which === "primary" ? "bcPrimaryFrame" : "bcVerticalFrame");
+    if (!b) return;
+    if (bcLoaded[which]) { frame.innerHTML = ""; frame.style.display = "none"; bcLoaded[which] = null; t.innerHTML = "&#9654; Load player"; return; }
+    // muted: browsers only autoplay muted, and the operator does not want the audio twice
+    frame.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(b.id)}?autoplay=1&mute=1&rel=0"
+       referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen
+       title="YouTube ${which} output"></iframe>`;
+    frame.style.display = ""; bcLoaded[which] = b.id; t.innerHTML = "&#9632; Close player";
+  }
+});
+$("bcFollow").addEventListener("change", async () => {
+  try {
+    const r = await api("/api/vertical", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ follow_privacy: $("bcFollow").checked }) });
+    vs = r; toast(r.message); renderVertical(false);
+  } catch (e) { toast("Not saved: " + e.message, true); $("bcFollow").checked = !$("bcFollow").checked; }
+});
+setInterval(() => { if (viewOpen("youtube")) loadVertical(true); }, 10000);
 
 // ---------- overlay layout editor ----------
 const OVERLAY_SRC = { tl: "/api/overlay/tl", tr: "/api/overlay/tr", weather: "/api/overlay/weather" };

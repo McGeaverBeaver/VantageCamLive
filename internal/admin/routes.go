@@ -635,17 +635,37 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 		}
 		sendJSON(w, obj{"ok": false, "kind": ye.Kind, "message": ye.Message}, status)
 	}
+	// "primary" (default, the 16:9 broadcast) or "vertical" (the 9:16 one)
+	target := strings.ToLower(str(payload["target"]))
+	if !truthy(payload["target"]) {
+		target = strings.ToLower(r.URL.Query().Get("target"))
+	}
+	if target == "" {
+		target = "primary"
+	}
+	if target != "primary" && target != "vertical" {
+		sendJSON(w, obj{"error": "target must be primary or vertical"}, 400)
+		return
+	}
 	if s.YouTube == nil || s.YouTube.Client == nil {
 		sendJSON(w, obj{"ok": false, "kind": "not_configured", "message": "YouTube API credentials are not set."}, 501)
 		return
 	}
-	b, err := s.YouTube.Client.ActiveBroadcast(r.Context())
+	main, vert, err := s.YouTube.PrimaryAndVertical(r.Context())
 	if err != nil {
 		fail(err)
 		return
 	}
+	b := main
+	if target == "vertical" {
+		b = vert
+	}
 	if b == nil {
-		sendJSON(w, obj{"ok": false, "message": "No active or upcoming broadcast found on this channel."}, 409)
+		msg := "No active or upcoming broadcast found on this channel."
+		if target == "vertical" {
+			msg = "No broadcast is bound to the vertical stream key (is the vertical stream on?)"
+		}
+		sendJSON(w, obj{"ok": false, "message": msg}, 409)
 		return
 	}
 	applied, err := s.YouTube.Client.SetPrivacy(r.Context(), b.ID, privacy)
@@ -653,10 +673,25 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
-	s.log("Broadcast visibility set to " + applied)
-	s.record("visibility", "Visibility set to "+applied+" from the WebUI", "")
+	label := "Broadcast"
+	if target == "vertical" {
+		label = "Vertical broadcast"
+	}
+	s.log(label + " visibility set to " + applied)
+	s.record("visibility", label+" visibility set to "+applied+" from the WebUI", "")
+	msg := label + " visibility set to " + applied + "."
+	// "Vertical follows the primary": change both at once
+	if target == "primary" && vert != nil && vert.ID != b.ID && vert.Privacy != applied &&
+		s.Vertical != nil && s.Vertical.FollowPrivacy() {
+		if _, err := s.YouTube.Client.SetPrivacy(r.Context(), vert.ID, applied); err != nil {
+			msg += " The vertical broadcast could not follow: " + youtube.AsError(err).Message
+		} else {
+			s.record("visibility", "Vertical broadcast visibility set to "+applied+" to match the primary", "")
+			msg = "Visibility set to " + applied + " on both broadcasts."
+		}
+	}
 	s.YouTube.Invalidate()
-	sendJSON(w, obj{"ok": true, "privacy": applied, "message": "Visibility set to " + applied + "."}, 200)
+	sendJSON(w, obj{"ok": true, "privacy": applied, "target": target, "message": msg}, 200)
 }
 
 func (s *Server) handleSponsorSchedule(w http.ResponseWriter, r *http.Request) {
@@ -713,9 +748,23 @@ func (s *Server) handleVerticalSave(w http.ResponseWriter, r *http.Request) {
 	for k, v := range raw {
 		merged[k] = v
 	}
+	before := s.Vertical.Load()
 	saved, err := s.Vertical.Save(merged)
 	if err != nil {
 		sendJSON(w, obj{"ok": false, "message": fmt.Sprintf("could not save: %v", err)}, 500)
+		return
+	}
+	if b, a := before, saved; func() bool { b.FollowPrivacy, a.FollowPrivacy = false, false; return a == b }() {
+		// Only the visibility switch (YouTube > Broadcasts): nothing for the
+		// encoder; the next YouTube poll applies it
+		if s.YouTube != nil {
+			s.YouTube.Invalidate()
+		}
+		msg := "Saved - the vertical broadcast's visibility is set separately."
+		if saved.FollowPrivacy {
+			msg = "Saved - the vertical broadcast now follows the primary's visibility."
+		}
+		sendJSON(w, merge(obj{"ok": true, "message": msg}, s.verticalView()), 200)
 		return
 	}
 	if s.Relays != nil {

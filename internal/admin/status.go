@@ -515,6 +515,9 @@ func (s *Server) youtubeInfo(ctx context.Context, force bool) obj {
 	}
 	data := obj{"configured": true, "available": snap.Available, "broadcast": b, "note": snap.Note,
 		"ingest": ingest, "ingest_note": snap.IngestNote, "polled_at": int64(snap.At)}
+	if snap.Vertical != nil {
+		data["vertical"] = snap.Vertical
+	}
 	if !snap.Available {
 		kind := snap.Kind
 		if kind == "" {

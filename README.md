@@ -427,7 +427,7 @@ stat tiles now carry sparklines with a hover readout, and gaps are drawn as gaps
 break in the line *is* the outage, which is exactly what you want to see at a glance.
 
 ### 📱 Vertical 9:16 Stream (alongside the 16:9 one)
-WebUI → **Broadcast** → **Vertical Stream (9:16)**. Off by default. When on, the encoder splits
+WebUI → **YouTube** → **Vertical feed**. Off by default. When on, the encoder splits
 the composited 2560x1440 picture: the 16:9 output is unchanged, and a second branch takes the
 centre 9:16 (`crop=810:1440:875:0`, the same region the layout editor's *mobile crop guide*
 shows), scales it to 1080x1920 (or leaves it at 810x1440) and encodes it with the same encoder
@@ -440,6 +440,13 @@ shows), scales it to 1080x1920 (or leaves it at 810x1440) and encodes it with th
   and backoff. If the encoder ever refuses to start with the 9:16 output, it starts without it
   and the panel says so until you Save & Apply again.
 - **Live status** in the panel (Streaming / Waiting / Retrying ...), and in the event timeline.
+- **YouTube → Broadcasts** shows both broadcasts side by side, each read from YouTube on its
+  own (live / upcoming, viewers, visibility, YouTube's ingest health for its key), with a link
+  to the watch page and a player to preview it. Each has its own Public / Unlisted / Private
+  buttons.
+- **Vertical follows the primary's visibility** (on by default, a switch on the Broadcasts
+  page): YouTube often creates the second broadcast unlisted; whenever the two differ, the
+  vertical one is set to match the primary, including after the watchdog's outage visibility.
 - **Trivia chat game:** with two broadcasts there are two chats. The game reads answers from
   every live broadcast's chat (a viewer in both counts once) and posts the result in both. An
   extra broadcast can also be named by video ID (Lake Facts → Chat game).
@@ -688,7 +695,7 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/stream/start` \| `/api/stream/stop` | POST | Start/stop broadcasting (persists across restarts) |
 | `/api/stream/retry-now` | POST | Cancel a pending watchdog backoff |
 | `/api/youtube/broadcast` | GET | Current broadcast: title, visibility, viewers |
-| `/api/youtube/privacy` | POST | `{"privacy":"public\|unlisted\|private"}` |
+| `/api/youtube/privacy` | POST | `{"privacy":"public\|unlisted\|private", "target":"primary\|vertical"}` (target defaults to primary) |
 | `/api/events?limit=N` | GET | Event timeline (newest first, max 500) |
 | `/api/metrics/history` | GET | Bitrate/FPS/speed samples for the sparklines |
 | `/api/sponsors?days=N` | GET | Per-logo schedule, impressions and airtime |

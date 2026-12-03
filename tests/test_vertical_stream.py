@@ -52,7 +52,8 @@ class VerticalStreamTest(unittest.TestCase):
         s = self.V.sanitize({"enabled": 1, "url": "http://evil/", "resolution": "4k",
                              "bitrate_kbps": "999999"})
         self.assertEqual(s, {"enabled": True, "url": self.V.DEFAULT_URL,
-                             "resolution": "1080x1920", "bitrate_kbps": 20000})
+                             "resolution": "1080x1920", "bitrate_kbps": 20000,
+                             "follow_privacy": True})
         s = self.V.sanitize({"url": "rtmps://a.rtmps.youtube.com:443/live2/", "resolution": "810x1440"})
         self.assertEqual(s["url"], "rtmps://a.rtmps.youtube.com:443/live2")
         self.assertEqual(self.V.RESOLUTIONS[s["resolution"]], (810, 1440))

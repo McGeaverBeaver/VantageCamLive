@@ -49,6 +49,9 @@ DEFAULTS = {
     "url": DEFAULT_URL,
     "resolution": "1080x1920",
     "bitrate_kbps": 6000,
+    # Keep the vertical broadcast's visibility (public/unlisted/private) the
+    # same as the primary's (youtube_api.sync_vertical_privacy)
+    "follow_privacy": True,
 }
 
 # Forwarder states shown in the WebUI
@@ -109,6 +112,7 @@ def sanitize(raw):
     except (TypeError, ValueError):
         br = DEFAULTS["bitrate_kbps"]
     s["bitrate_kbps"] = max(1000, min(20000, br))
+    s["follow_privacy"] = bool(raw.get("follow_privacy", DEFAULTS["follow_privacy"]))
     return s
 
 

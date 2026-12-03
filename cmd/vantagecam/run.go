@@ -299,7 +299,7 @@ func newAdmin(e *engine.Engine, store *secrets.Store, rel *relays.Relays, pt *pa
 		Presence: pt.rules,
 		HA:       pt.ha,
 		Facts:    pt.facts,
-		YouTube:  youTubeService(store, dir),
+		YouTube:  youTubeService(store, e, dir),
 		Vertical: &vertical.Store{Dir: dir, RuntimeDir: rel.Opt.RuntimeDir, Secrets: store},
 		Relays:   rel,
 		Sun:      pt.sun,
@@ -320,22 +320,30 @@ func newFacts(store *secrets.Store, e *engine.Engine, dir string) *lakefacts.Dae
 		Logf: func(l string) { e.Logf(l) }}
 	// YouTube credentials are read on every call, so setting them in the
 	// WebUI later turns the chat game on without a restart.
-	yt := lakefacts.ServiceChat{Service: youTubeService(store, dir)}
+	yt := lakefacts.ServiceChat{Service: youTubeService(store, e, dir)}
 	return &lakefacts.Daemon{Store: fs, Layout: e.Layout, Gemini: &lakefacts.Gemini{Store: fs},
 		Game: &lakefacts.Game{Store: fs, YT: yt}}
 }
 
 // YouTubeService is the API client and the snapshot cache shared with the
 // WebUI. Credentials are read on every call, so WebUI changes apply at once.
-func youTubeService(store *secrets.Store, dir string) *youtube.Service {
+func youTubeService(store *secrets.Store, e *engine.Engine, dir string) *youtube.Service {
+	vs := &vertical.Store{Dir: dir, Secrets: store}
 	return &youtube.Service{
 		Client: &youtube.Client{Creds: func() youtube.Credentials {
 			return youtube.Credentials{ClientID: os.Getenv("YOUTUBE_CLIENT_ID"),
 				ClientSecret: store.Get("youtube_client_secret"), RefreshToken: store.Get("youtube_refresh_token")}
 		}},
-		SnapshotFile: filepath.Join(dir, "youtube_snapshot.json"),
-		MaxAge:       youtube.PollSecondsFromEnv(),
-		StreamKey:    func() string { return store.Get("youtube_key") },
+		SnapshotFile:  filepath.Join(dir, "youtube_snapshot.json"),
+		MaxAge:        youtube.PollSecondsFromEnv(),
+		StreamKey:     func() string { return store.Get("youtube_key") },
+		VerticalKey:   vs.ActiveKey,
+		FollowPrivacy: vs.FollowPrivacy,
+		Record: func(kind, message string) {
+			if e.Events != nil {
+				e.Events.Record(kind, message, "info")
+			}
+		},
 	}
 }
 
@@ -349,7 +357,7 @@ func newWatchdog(store *secrets.Store, e *engine.Engine, dir string, logf func(s
 	return &watchdog.Watchdog{
 		Cfg:     cfg,
 		Dir:     dir,
-		API:     watchdog.ServiceAPI{Service: youTubeService(store, dir)},
+		API:     watchdog.ServiceAPI{Service: youTubeService(store, e, dir)},
 		Encoder: engineEncoder{e},
 		Discord: &notify.Discord{URL: func() string { return store.Get("discord_webhook_url") },
 			UserID: cfg.DiscordUserID, Logf: logf},

@@ -1381,6 +1381,8 @@ def youtube_broadcast_info(force=False):
             "broadcast": snap.get("broadcast"), "note": snap.get("note", ""),
             "ingest": snap.get("ingest"), "ingest_note": snap.get("ingest_note", ""),
             "polled_at": int(snap.get("at") or 0)}
+    if snap.get("vertical") is not None:
+        data["vertical"] = snap["vertical"]
     if not data["available"]:
         data["kind"] = snap.get("kind", "api_error")
     return data
@@ -2026,19 +2028,38 @@ class AdminHandler(BaseHTTPRequestHandler):
         if privacy not in youtube_api.PRIVACY_CHOICES:
             self.send_json({"error": f"privacy must be one of {', '.join(youtube_api.PRIVACY_CHOICES)}"}, 400)
             return
+        # "primary" (default, the 16:9 broadcast) or "vertical" (the 9:16 one)
+        target = str(payload.get("target") or (query.get("target") or ["primary"])[0]).lower()
+        if target not in ("primary", "vertical"):
+            self.send_json({"error": "target must be primary or vertical"}, 400)
+            return
         try:
             yt = youtube_api.client()
-            broadcast = yt.get_active_broadcast()
+            vertical_key = youtube_api._vertical_key()
+            main, _live, vertical = yt.get_broadcasts(None, vertical_key)
+            broadcast = main if target == "primary" else vertical
             if not broadcast:
-                self.send_json({"ok": False,
-                                "message": "No active or upcoming broadcast found on this channel."}, 409)
+                self.send_json({"ok": False, "message": (
+                    "No active or upcoming broadcast found on this channel." if target == "primary" else
+                    "No broadcast is bound to the vertical stream key (is the vertical stream on?)")}, 409)
                 return
             applied = yt.set_privacy(broadcast["id"], privacy)
-            log(f"Broadcast visibility set to {applied}")
-            events.record("visibility", f"Visibility set to {applied} from the WebUI")
+            label = "Broadcast" if target == "primary" else "Vertical broadcast"
+            log(f"{label} visibility set to {applied}")
+            events.record("visibility", f"{label} visibility set to {applied} from the WebUI")
+            message = f"{label} visibility set to {applied}."
+            # 'Vertical follows the primary': change both at once
+            vs = vertical_stream.load_settings()
+            if (target == "primary" and vertical and vs["enabled"] and vs["follow_privacy"]
+                    and vertical["id"] != broadcast["id"] and vertical.get("privacy") != applied):
+                try:
+                    yt.set_privacy(vertical["id"], applied)
+                    events.record("visibility", f"Vertical broadcast visibility set to {applied} to match the primary")
+                    message = f"Visibility set to {applied} on both broadcasts."
+                except youtube_api.YouTubeError as e:
+                    message += f" The vertical broadcast could not follow: {e.message}"
             youtube_api.invalidate_snapshot()  # force the next poll to re-read
-            self.send_json({"ok": True, "privacy": applied,
-                            "message": f"Visibility set to {applied}."})
+            self.send_json({"ok": True, "privacy": applied, "target": target, "message": message})
         except youtube_api.YouTubeError as e:
             self.send_json({"ok": False, "kind": e.kind, "message": e.message},
                            501 if e.kind == "not_configured" else 502)
@@ -2079,6 +2100,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         before = vertical_stream.load_settings()
         saved = vertical_stream.save_settings({**before, **raw})
+        if {k: v for k, v in saved.items() if k != "follow_privacy"} == \
+                {k: v for k, v in before.items() if k != "follow_privacy"}:
+            # Only the visibility switch (YouTube > Broadcasts): nothing for
+            # the encoder; the next YouTube poll applies it
+            youtube_api.invalidate_snapshot()
+            self.send_json({"ok": True, "message": (
+                "Saved - the vertical broadcast now follows the primary's visibility."
+                if saved["follow_privacy"] else "Saved - the vertical broadcast's visibility is set separately."),
+                **vertical_view()})
+            return
         try:
             relays.render()     # adds/removes the vertical relay listener's target
         except OSError as e:

@@ -30,6 +30,22 @@ def _secret(name):
     import secrets_store
     return secrets_store.get(name)
 
+
+def _vertical_settings():
+    try:
+        import vertical_stream
+        return vertical_stream.load_settings()
+    except Exception:
+        return None
+
+
+def _vertical_key():
+    """The vertical stream's key while the vertical stream is turned on."""
+    vs = _vertical_settings()
+    if not vs or not vs.get("enabled"):
+        return ""
+    return _secret("youtube_vertical_key") or ""
+
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API_BASE = "https://www.googleapis.com/youtube/v3"
 
@@ -164,33 +180,69 @@ class YouTubeClient:
         """(main, live): main as get_active_broadcast(); live = every broadcast
         on air (the 16:9 one plus, with the vertical stream on, the 9:16 one).
 
-        With more than one on air, main is the one bound to the main stream
-        key's stream (STREAM_KEY or the youtube_key secret), so the broadcast
-        controls never pick up the vertical broadcast by accident.
+        With more than one broadcast around, main is the one bound to the main
+        stream key's stream (STREAM_KEY or the youtube_key secret), and never
+        the one bound to the vertical key's stream, so the broadcast controls
+        never pick up the vertical broadcast by accident.
         """
-        for status in ("active", "upcoming"):
-            params = urlencode({"part": "id,status,snippet,contentDetails",
-                                "broadcastStatus": status,
-                                "broadcastType": "all"})
-            result = self._request(f"{API_BASE}/liveBroadcasts?{params}")
-            items = [self._broadcast_record(b, status) for b in (result.get("items") or [])]
+        main, live, _vertical = self.get_broadcasts(stream_key)
+        return main, live
+
+    def get_broadcasts(self, stream_key=None, vertical_key=None, healths=None):
+        """(main, live, vertical): the main broadcast (on air, else upcoming),
+        every broadcast on air, and the broadcast bound to the vertical stream
+        key's stream (on air or upcoming; None when there is no vertical key).
+        healths: {key: get_stream_health()} already fetched, to save a call."""
+        key = stream_key if stream_key is not None else _secret("youtube_key")
+        if vertical_key is None:
+            vertical_key = _vertical_key()
+        lists = {}
+
+        def fetch(status):
+            if status not in lists:
+                params = urlencode({"part": "id,status,snippet,contentDetails",
+                                    "broadcastStatus": status, "broadcastType": "all"})
+                result = self._request(f"{API_BASE}/liveBroadcasts?{params}")
+                lists[status] = [self._broadcast_record(b, status) for b in (result.get("items") or [])]
+            return lists[status]
+
+        active = fetch("active")
+        ids = {}
+        need_ids = len(active) > 1 or bool(vertical_key)
+        if need_ids:
+            wanted = [k for k in (key, vertical_key) if k]
+            if healths is None:
+                try:
+                    healths = self.get_streams_health(wanted)
+                except YouTubeError:
+                    healths = {}
+            ids = {k: ((healths or {}).get(k) or {}).get("id") for k in wanted}
+        main_sid = ids.get(key) if key else None
+        vert_sid = ids.get(vertical_key) if vertical_key else None
+
+        def pick(items):
+            """Bound to the main stream; else the first one not bound to the
+            vertical stream (an unknown stream id keeps the old first-one rule)."""
             if not items:
-                continue
-            main = items[0]
-            if len(items) > 1:
-                key = stream_key if stream_key is not None else _secret("youtube_key")
-                stream_id = None
-                if key:
-                    try:
-                        stream_id = (self.get_stream_health(key) or {}).get("id")
-                    except YouTubeError:
-                        stream_id = None
-                for b in items:
-                    if stream_id and b.get("bound_stream_id") == stream_id:
-                        main = b
-                        break
-            return main, (items if status == "active" else [])
-        return None, []
+                return None
+            for b in items:
+                if main_sid and b.get("bound_stream_id") == main_sid:
+                    return b
+            for b in items:
+                if not vert_sid or b.get("bound_stream_id") != vert_sid:
+                    return b
+            return None
+
+        main = pick(active)
+        if main is None:
+            main = pick(fetch("upcoming"))
+        vertical = None
+        if vertical_key and vert_sid:
+            for status in ("active", "upcoming"):
+                vertical = next((b for b in fetch(status) if b.get("bound_stream_id") == vert_sid), None)
+                if vertical:
+                    break
+        return main, active, vertical
 
     @staticmethod
     def _broadcast_record(b, state):
@@ -405,11 +457,20 @@ class YouTubeClient:
         """
         if not stream_key:
             return None
+        return self.get_streams_health([stream_key]).get(stream_key)
+
+    def get_streams_health(self, stream_keys):
+        """{key: health as get_stream_health() or None} for several keys in one
+        liveStreams call (1 unit)."""
+        keys = [k for k in stream_keys if k]
+        out = {k: None for k in keys}
+        if not keys:
+            return out
         params = urlencode({"part": "id,snippet,cdn,status", "mine": "true", "maxResults": 50})
         result = self._request(f"{API_BASE}/liveStreams?{params}")
         for item in result.get("items") or []:
             name = (item.get("cdn", {}).get("ingestionInfo", {}) or {}).get("streamName", "")
-            if name != stream_key:
+            if name not in out or out[name] is not None:
                 continue
             status = item.get("status", {}) or {}
             health = status.get("healthStatus", {}) or {}
@@ -418,14 +479,14 @@ class YouTubeClient:
                 reason = cs.get("reason") or cs.get("description") or ""
                 if reason and reason not in reasons:
                     reasons.append(reason[:160])
-            return {
+            out[name] = {
                 "id": item.get("id"),
                 "title": item.get("snippet", {}).get("title", ""),
                 "stream_status": status.get("streamStatus"),
                 "health": health.get("status"),
                 "reasons": reasons[:5],
             }
-        return None
+        return out
 
 
 def _read_snapshot():
@@ -480,8 +541,19 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
         data["note"] = ("Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and "
                         "YOUTUBE_REFRESH_TOKEN to control the broadcast from here.")
         return data
+    vertical_key = _vertical_key()
+    main_key = stream_key or ""
+    healths = None
     try:
-        broadcast, live = yt.get_active_broadcasts(stream_key)
+        # One liveStreams call covers both keys (ingest health + which
+        # broadcast is bound to which stream)
+        if main_key or vertical_key:
+            try:
+                healths = yt.get_streams_health([main_key or _secret("youtube_key"), vertical_key])
+            except YouTubeError as e:
+                healths = {}
+                data["ingest_note"] = e.message
+        broadcast, live, vertical = yt.get_broadcasts(main_key or None, vertical_key, healths)
         if broadcast is not None and broadcast.get("state") == "active":
             try:
                 broadcast["viewers"] = yt.get_viewers(broadcast["id"])
@@ -490,11 +562,21 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
         elif broadcast is not None:
             broadcast["viewers"] = None
         data["broadcast"] = broadcast
+        if vertical is not None:
+            if vertical.get("state") == "active":
+                try:
+                    vertical["viewers"] = yt.get_viewers(vertical["id"])
+                except YouTubeError:
+                    vertical["viewers"] = None
+            else:
+                vertical["viewers"] = None
         # Every broadcast on air (chat game: the vertical broadcast's chat too)
         data["live_broadcasts"] = []
         for b in live:
             if broadcast is not None and b["id"] == broadcast["id"]:
                 b = broadcast
+            elif vertical is not None and b["id"] == vertical["id"]:
+                b = vertical
             elif len(live) > 1:
                 try:
                     b["viewers"] = yt.get_viewers(b["id"])
@@ -504,6 +586,14 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
                 "id", "title", "live_chat_id", "viewers", "watch_url", "bound_stream_id")})
         if broadcast is None:
             data["note"] = "No active or upcoming broadcast on this channel."
+        if vertical_key:
+            v_ingest = (healths or {}).get(vertical_key)
+            data["vertical"] = {
+                "broadcast": vertical, "ingest": v_ingest,
+                "note": ("" if vertical else
+                         "No broadcast is bound to the vertical stream key yet." if v_ingest else
+                         "The vertical stream key was not found on this channel."),
+            }
         data["available"] = True
     except YouTubeError as e:
         data.update(kind=e.kind, note=e.message)
@@ -511,15 +601,55 @@ def snapshot(stream_key=None, max_age=None, on_error=None):
         return data
     # Ingest health is best-effort: a channel whose key is not in the list
     # (or a transient error) must not hide the broadcast information.
-    if stream_key:
-        try:
-            data["ingest"] = yt.get_stream_health(stream_key)
-            if data["ingest"] is None:
-                data["ingest_note"] = "The configured stream key was not found on this channel."
-        except YouTubeError as e:
-            data["ingest_note"] = e.message
+    if main_key and healths is not None:
+        data["ingest"] = healths.get(main_key)
+        if data["ingest"] is None and "ingest_note" not in data:
+            data["ingest_note"] = "The configured stream key was not found on this channel."
+    sync_vertical_privacy(yt, data)
     _write_snapshot(data)
     return data
+
+
+# Last privacy the vertical sync asked for, per broadcast: never repeat a
+# failing change more than every SYNC_RETRY_SECONDS (each call is 50 units).
+SYNC_RETRY_SECONDS = 600
+_sync_tried = {}
+
+
+def sync_vertical_privacy(yt, data, now=None):
+    """'Vertical follows the primary's visibility' (vertical_stream setting
+    follow_privacy, on by default): whenever a fresh poll sees the two
+    broadcasts with different visibility, set the vertical one to match.
+    Covers a vertical broadcast YouTube created unlisted, and every change
+    made to the primary (WebUI, automatic outage visibility, YouTube Studio).
+    Returns the visibility applied, or None."""
+    vs = _vertical_settings()
+    if not vs or not vs.get("enabled") or not vs.get("follow_privacy", True):
+        return None
+    main = data.get("broadcast")
+    vert = (data.get("vertical") or {}).get("broadcast")
+    if not main or not vert or main["id"] == vert["id"]:
+        return None
+    want = main.get("privacy")
+    if want not in PRIVACY_CHOICES or vert.get("privacy") == want:
+        return None
+    now = now if now is not None else time.time()
+    tried = _sync_tried.get(vert["id"])
+    if tried and tried[0] == want and now - tried[1] < SYNC_RETRY_SECONDS:
+        return None
+    _sync_tried[vert["id"]] = (want, now)
+    try:
+        applied = yt.set_privacy(vert["id"], want)
+    except YouTubeError as e:
+        data["vertical"]["sync_note"] = f"Could not match the primary's visibility: {e.message}"
+        return None
+    vert["privacy"] = applied
+    try:
+        import events
+        events.record("visibility", f"Vertical broadcast visibility set to {applied} to match the primary", "info")
+    except Exception:
+        pass
+    return applied
 
 
 GO_LIVE_LIFECYCLES = ("ready", "created", "testing", "testStarting")

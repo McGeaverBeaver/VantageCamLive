@@ -3,6 +3,7 @@ package youtube
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ type fake struct {
 	upcoming   []map[string]any
 	streams    []map[string]any
 	lastBody   string
+	puts       []string // "id=privacy" for every visibility change
 	transition func(status string) (int, string)
 }
 
@@ -48,6 +50,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			var in map[string]any
 			json.Unmarshal(body, &in)
+			st, _ := in["status"].(map[string]any)
+			f.puts = append(f.puts, fmt.Sprintf("%v=%v", in["id"], st["privacyStatus"]))
 			json.NewEncoder(w).Encode(map[string]any{"status": in["status"]})
 			return
 		}
@@ -283,5 +287,96 @@ func TestSnapshotTwoLiveBroadcasts(t *testing.T) {
 	data, _ := os.ReadFile(s.SnapshotFile)
 	if !strings.Contains(string(data), `"live_broadcasts":[{"id":"v1"`) {
 		t.Fatalf("file: %s", data)
+	}
+}
+
+// verticalSetup is a channel with the primary broadcast (b1, public, on
+// stream s1) and a vertical one (v1, unlisted, on stream s9).
+func verticalSetup(t *testing.T, vertState string, follow bool) (*Service, *fake) {
+	primary := broadcast("b1", "live", "s1")
+	primary["status"].(map[string]any)["privacyStatus"] = "public"
+	vert := broadcast("v1", "ready", "s9")
+	f := &fake{active: []map[string]any{primary}, upcoming: []map[string]any{vert},
+		streams: []map[string]any{stream("s9", "vertical-key-000", "active", "good"), stream("s1", "key-abcdefgh-1234", "active", "good")}}
+	if vertState == "active" {
+		vert["status"].(map[string]any)["lifeCycleStatus"] = "live"
+		// YouTube lists the vertical broadcast first: it must still not
+		// become the primary
+		f.active, f.upcoming = []map[string]any{vert, primary}, nil
+	}
+	s, _ := setup(t, f)
+	s.VerticalKey = func() string { return "vertical-key-000" }
+	s.FollowPrivacy = func() bool { return follow }
+	return s, f
+}
+
+func TestVerticalBroadcastReportedSeparately(t *testing.T) {
+	for _, state := range []string{"active", "upcoming"} {
+		s, _ := verticalSetup(t, state, false)
+		snap := s.Snapshot(context.Background(), 0)
+		if snap.Broadcast == nil || snap.Broadcast.ID != "b1" {
+			t.Fatalf("%s: primary = %+v", state, snap.Broadcast)
+		}
+		v := snap.Vertical
+		if v == nil || v.Broadcast == nil || v.Broadcast.ID != "v1" || v.Broadcast.State != state ||
+			v.Ingest == nil || v.Ingest.ID != "s9" || v.Note != "" {
+			t.Fatalf("%s: vertical = %+v", state, v)
+		}
+		if snap.Ingest == nil || snap.Ingest.ID != "s1" {
+			t.Fatalf("%s: ingest = %+v", state, snap.Ingest)
+		}
+		if b, err := s.ActiveBroadcast(context.Background()); err != nil || b == nil || b.ID != "b1" {
+			t.Fatalf("%s: ActiveBroadcast = %+v %v", state, b, err)
+		}
+		data, _ := os.ReadFile(s.SnapshotFile)
+		if !strings.Contains(string(data), `"vertical":{"broadcast":{"id":"v1"`) {
+			t.Fatalf("file: %s", data)
+		}
+	}
+}
+
+func TestVerticalFollowsPrimaryVisibility(t *testing.T) {
+	s, f := verticalSetup(t, "active", true)
+	var events []string
+	s.Record = func(kind, msg string) { events = append(events, msg) }
+	snap := s.Snapshot(context.Background(), 0)
+	if len(f.puts) != 1 || f.puts[0] != "v1=public" || snap.Vertical.Broadcast.Privacy != "public" || len(events) != 1 {
+		t.Fatalf("puts %v, vertical %+v, events %v", f.puts, snap.Vertical.Broadcast, events)
+	}
+	// YouTube still reports unlisted (say the change failed silently): not
+	// asked again within SyncRetry
+	s.Snapshot(context.Background(), 0)
+	if len(f.puts) != 1 {
+		t.Fatalf("retried at once: %v", f.puts)
+	}
+}
+
+func TestVerticalFollowOffAndVerticalOff(t *testing.T) {
+	s, f := verticalSetup(t, "active", false)
+	s.Snapshot(context.Background(), 0)
+	if len(f.puts) != 0 {
+		t.Fatalf("follow off but changed: %v", f.puts)
+	}
+	s.VerticalKey = func() string { return "" }
+	s.FollowPrivacy = func() bool { return true }
+	snap := s.Snapshot(context.Background(), 0)
+	if snap.Vertical != nil || len(f.puts) != 0 {
+		t.Fatalf("vertical off: %+v %v", snap.Vertical, f.puts)
+	}
+	data, _ := os.ReadFile(s.SnapshotFile)
+	if strings.Contains(string(data), `"vertical"`) {
+		t.Fatalf("file: %s", data)
+	}
+}
+
+func TestVerticalKeyNotOnChannel(t *testing.T) {
+	s, _ := verticalSetup(t, "upcoming", true)
+	s.VerticalKey = func() string { return "unknown-key-0000" }
+	snap := s.Snapshot(context.Background(), 0)
+	if snap.Vertical == nil || snap.Vertical.Broadcast != nil || !strings.Contains(snap.Vertical.Note, "not found") {
+		t.Fatalf("%+v", snap.Vertical)
+	}
+	if snap.Broadcast == nil || snap.Broadcast.ID != "b1" {
+		t.Fatalf("primary = %+v", snap.Broadcast)
 	}
 }

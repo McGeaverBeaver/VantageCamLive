@@ -24,6 +24,17 @@ type Snapshot struct {
 	// LiveBroadcasts is every broadcast on air (the chat game reads the
 	// vertical broadcast's chat too).
 	LiveBroadcasts []LiveBroadcast `json:"live_broadcasts,omitempty"`
+	// Vertical is the 9:16 broadcast, present while the vertical stream is
+	// on (its key set): the WebUI's YouTube > Broadcasts page.
+	Vertical *VerticalInfo `json:"vertical,omitempty"`
+}
+
+// VerticalInfo is what YouTube reports about the vertical stream.
+type VerticalInfo struct {
+	Broadcast *Broadcast `json:"broadcast"`
+	Ingest    *Ingest    `json:"ingest"`
+	Note      string     `json:"note"`
+	SyncNote  string     `json:"sync_note,omitempty"`
 }
 
 // LiveBroadcast is the short record of one broadcast on air.
@@ -52,9 +63,28 @@ type Service struct {
 	MaxAge time.Duration
 	// StreamKey returns the configured key (to find our ingest).
 	StreamKey func() string
+	// VerticalKey returns the vertical stream's key while the vertical
+	// stream is on ("" otherwise); nil when there is no vertical stream.
+	VerticalKey func() string
+	// FollowPrivacy reports whether the vertical broadcast follows the
+	// primary's visibility.
+	FollowPrivacy func() bool
+	// Record logs an event (the WebUI's event list); optional.
+	Record func(kind, message string)
 
-	mu sync.Mutex
+	mu        sync.Mutex
+	syncMu    sync.Mutex
+	syncTried map[string]syncTry
 }
+
+type syncTry struct {
+	want string
+	at   time.Time
+}
+
+// SyncRetry is how long a failed vertical visibility change is left before
+// it is tried again (each attempt costs 50 quota units).
+const SyncRetry = 10 * time.Minute
 
 // PollSecondsFromEnv reads YOUTUBE_POLL_SECONDS (default 45).
 func PollSecondsFromEnv() time.Duration {
@@ -69,6 +99,27 @@ func (s *Service) key() string {
 		return ""
 	}
 	return s.StreamKey()
+}
+
+func (s *Service) verticalKey() string {
+	if s.VerticalKey == nil {
+		return ""
+	}
+	return s.VerticalKey()
+}
+
+// ActiveBroadcast is the primary (16:9) broadcast, on air or else upcoming:
+// never the vertical one, when both exist.
+func (s *Service) ActiveBroadcast(ctx context.Context) (*Broadcast, error) {
+	main, _, _, err := s.Client.Broadcasts(ctx, s.key(), s.verticalKey(), nil)
+	return main, err
+}
+
+// PrimaryAndVertical returns the primary broadcast and the vertical one (nil
+// when the vertical stream is off or has no broadcast).
+func (s *Service) PrimaryAndVertical(ctx context.Context) (*Broadcast, *Broadcast, error) {
+	main, _, vert, err := s.Client.Broadcasts(ctx, s.key(), s.verticalKey(), nil)
+	return main, vert, err
 }
 
 func (s *Service) read() *Snapshot {
@@ -130,10 +181,22 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 		snap.Note = "Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and YOUTUBE_REFRESH_TOKEN to control the broadcast from here."
 		return snap
 	}
-	b, live, err := s.Client.ActiveBroadcasts(ctx, s.key())
+	mainKey, vertKey := s.key(), s.verticalKey()
+	// One liveStreams call covers both keys (ingest health, and which
+	// broadcast is bound to which stream)
+	var healths map[string]*Ingest
+	if mainKey != "" || vertKey != "" {
+		var err error
+		if healths, err = s.Client.StreamsHealth(ctx, []string{mainKey, vertKey}); err != nil {
+			healths = map[string]*Ingest{}
+			snap.IngestNote = AsError(err).Message
+		}
+	}
+	b, live, vert, err := s.Client.Broadcasts(ctx, mainKey, vertKey, healths)
 	if err != nil {
 		ye := AsError(err)
 		snap.Kind, snap.Note = ye.Kind, ye.Message
+		snap.IngestNote = ""
 		s.write(snap)
 		return snap
 	}
@@ -142,12 +205,20 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 			b.Viewers = v
 		}
 	}
+	if vert != nil && vert.State == "active" {
+		if v, err := s.Client.Viewers(ctx, vert.ID); err == nil {
+			vert.Viewers = v
+		}
+	}
 	snap.Broadcast = b
 	snap.LiveBroadcasts = []LiveBroadcast{}
 	for _, lb := range live {
-		if b != nil && lb.ID == b.ID {
+		switch {
+		case b != nil && lb.ID == b.ID:
 			lb = *b
-		} else if len(live) > 1 {
+		case vert != nil && lb.ID == vert.ID:
+			lb = *vert
+		case len(live) > 1:
 			if v, err := s.Client.Viewers(ctx, lb.ID); err == nil {
 				lb.Viewers = v
 			}
@@ -158,21 +229,71 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 	if b == nil {
 		snap.Note = "No active or upcoming broadcast on this channel."
 	}
+	if vertKey != "" {
+		vi := &VerticalInfo{Broadcast: vert, Ingest: healths[vertKey]}
+		switch {
+		case vert != nil:
+		case vi.Ingest != nil:
+			vi.Note = "No broadcast is bound to the vertical stream key yet."
+		default:
+			vi.Note = "The vertical stream key was not found on this channel."
+		}
+		snap.Vertical = vi
+	}
 	snap.Available = true
 	// Ingest health is best effort: it must not hide the broadcast info.
-	if key := s.key(); key != "" {
-		in, err := s.Client.StreamHealth(ctx, key)
-		switch {
-		case err != nil:
-			snap.IngestNote = AsError(err).Message
-		case in == nil:
+	if mainKey != "" && healths != nil {
+		snap.Ingest = healths[mainKey]
+		if snap.Ingest == nil && snap.IngestNote == "" {
 			snap.IngestNote = "The configured stream key was not found on this channel."
-		default:
-			snap.Ingest = in
 		}
 	}
+	s.syncVerticalPrivacy(ctx, &snap, now)
 	s.write(snap)
 	return snap
+}
+
+// syncVerticalPrivacy is "vertical follows the primary's visibility" (on by
+// default): whenever a fresh poll sees the two broadcasts with different
+// visibility, it sets the vertical one to match. That covers a vertical
+// broadcast YouTube created unlisted and every change made to the primary
+// (WebUI, the watchdog's outage visibility, YouTube Studio). A failed change
+// is not repeated for SyncRetry. Returns the visibility applied, or "".
+func (s *Service) syncVerticalPrivacy(ctx context.Context, snap *Snapshot, now time.Time) string {
+	if s.FollowPrivacy == nil || !s.FollowPrivacy() || snap.Vertical == nil {
+		return ""
+	}
+	main, vert := snap.Broadcast, snap.Vertical.Broadcast
+	if main == nil || vert == nil || main.ID == vert.ID {
+		return ""
+	}
+	want := main.Privacy
+	if !ValidPrivacy(want) || vert.Privacy == want {
+		return ""
+	}
+	s.syncMu.Lock()
+	if t, ok := s.syncTried[vert.ID]; ok && t.want == want && now.Sub(t.at) < SyncRetry {
+		s.syncMu.Unlock()
+		return ""
+	}
+	if s.syncTried == nil {
+		s.syncTried = map[string]syncTry{}
+	}
+	s.syncTried[vert.ID] = syncTry{want, now}
+	s.syncMu.Unlock()
+	applied, err := s.Client.SetPrivacy(ctx, vert.ID, want)
+	if err != nil {
+		snap.Vertical.SyncNote = "Could not match the primary's visibility: " + AsError(err).Message
+		return ""
+	}
+	if applied == "" {
+		applied = want
+	}
+	vert.Privacy = applied
+	if s.Record != nil {
+		s.Record("visibility", "Vertical broadcast visibility set to "+applied+" to match the primary")
+	}
+	return applied
 }
 
 // Receiving lists the healthStatus values that mean YouTube receives usable

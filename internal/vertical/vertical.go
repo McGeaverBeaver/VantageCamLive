@@ -67,11 +67,14 @@ type Settings struct {
 	URL         string `json:"url"`
 	Resolution  string `json:"resolution"`
 	BitrateKbps int    `json:"bitrate_kbps"`
+	// FollowPrivacy keeps the vertical broadcast's visibility the same as the
+	// primary's (youtube.Service's privacy sync).
+	FollowPrivacy bool `json:"follow_privacy"`
 }
 
 // Defaults are the settings on a fresh install.
 func Defaults() Settings {
-	return Settings{URL: DefaultURL, Resolution: "1080x1920", BitrateKbps: 6000}
+	return Settings{URL: DefaultURL, Resolution: "1080x1920", BitrateKbps: 6000, FollowPrivacy: true}
 }
 
 func validURL(v any) string {
@@ -168,13 +171,16 @@ func Sanitize(raw map[string]any) Settings {
 		}
 		s.BitrateKbps = max(1000, min(20000, br))
 	}
+	if v, ok := raw["follow_privacy"]; ok {
+		s.FollowPrivacy = truthy(v)
+	}
 	return s
 }
 
 // AsMap is the settings as a JSON-like map, for merging a partial save.
 func (s Settings) AsMap() map[string]any {
 	return map[string]any{"enabled": s.Enabled, "url": s.URL, "resolution": s.Resolution,
-		"bitrate_kbps": s.BitrateKbps}
+		"bitrate_kbps": s.BitrateKbps, "follow_privacy": s.FollowPrivacy}
 }
 
 // Store reads and writes the vertical stream's files.
@@ -243,6 +249,22 @@ func (s *Store) Key() string {
 		return ""
 	}
 	return s.Secrets.Get(KeySecret)
+}
+
+// ActiveKey is the vertical stream key while the vertical stream is turned
+// on, else "" (the YouTube service looks for the vertical broadcast with it).
+func (s *Store) ActiveKey() string {
+	if !s.Load().Enabled {
+		return ""
+	}
+	return s.Key()
+}
+
+// FollowPrivacy reports whether the vertical broadcast should follow the
+// primary's visibility (only while the vertical stream is on).
+func (s *Store) FollowPrivacy() bool {
+	st := s.Load()
+	return st.Enabled && st.FollowPrivacy
 }
 
 // HasKey is true when a vertical stream key is saved.

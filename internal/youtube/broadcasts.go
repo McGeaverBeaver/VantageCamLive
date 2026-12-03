@@ -126,36 +126,103 @@ func (c *Client) ActiveBroadcast(ctx context.Context) (*Broadcast, error) {
 // more than one on air, main is the one bound to streamKey's stream, so the
 // broadcast controls never pick up the vertical broadcast by accident.
 func (c *Client) ActiveBroadcasts(ctx context.Context, streamKey string) (*Broadcast, []Broadcast, error) {
-	for _, status := range []string{"active", "upcoming"} {
+	main, live, _, err := c.Broadcasts(ctx, streamKey, "", nil)
+	return main, live, err
+}
+
+// Broadcasts returns the main broadcast (on air, else upcoming), every
+// broadcast on air, and the broadcast bound to vertKey's stream (on air or
+// upcoming; nil without a vertical key). Main is the broadcast bound to
+// mainKey's stream, else the first one not bound to the vertical stream.
+// healths is StreamsHealth already fetched for the keys (nil: fetch it here
+// when it is needed).
+func (c *Client) Broadcasts(ctx context.Context, mainKey, vertKey string, healths map[string]*Ingest) (main *Broadcast, live []Broadcast, vert *Broadcast, err error) {
+	lists := map[string][]Broadcast{}
+	fetch := func(status string) ([]Broadcast, error) {
+		if l, ok := lists[status]; ok {
+			return l, nil
+		}
 		var res broadcastList
 		q := url.Values{"part": {broadcastParts}, "broadcastStatus": {status}, "broadcastType": {"all"}}
 		if err := c.getJSON(ctx, c.api("/liveBroadcasts", q), &res); err != nil {
-			return nil, nil, err
-		}
-		if len(res.Items) == 0 {
-			continue
+			return nil, err
 		}
 		items := make([]Broadcast, 0, len(res.Items))
 		for _, b := range res.Items {
 			items = append(items, record(b, status))
 		}
-		main := items[0]
-		if len(items) > 1 && streamKey != "" {
-			if in, err := c.StreamHealth(ctx, streamKey); err == nil && in != nil {
-				for _, b := range items {
-					if Str(b.BoundStreamID) == in.ID {
-						main = b
-						break
-					}
-				}
+		lists[status] = items
+		return items, nil
+	}
+	active, err := fetch("active")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var mainSID, vertSID string
+	if len(active) > 1 || vertKey != "" {
+		wanted := []string{}
+		for _, k := range []string{mainKey, vertKey} {
+			if k != "" {
+				wanted = append(wanted, k)
 			}
 		}
-		if status != "active" {
-			items = nil
+		if healths == nil && len(wanted) > 0 {
+			if healths, err = c.StreamsHealth(ctx, wanted); err != nil {
+				healths, err = nil, nil
+			}
 		}
-		return &main, items, nil
+		if in := healths[mainKey]; mainKey != "" && in != nil {
+			mainSID = in.ID
+		}
+		if in := healths[vertKey]; vertKey != "" && in != nil {
+			vertSID = in.ID
+		}
 	}
-	return nil, nil, nil
+	pick := func(items []Broadcast) *Broadcast {
+		for i := range items {
+			if mainSID != "" && Str(items[i].BoundStreamID) == mainSID {
+				return &items[i]
+			}
+		}
+		for i := range items {
+			if vertSID == "" || Str(items[i].BoundStreamID) != vertSID {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+	if m := pick(active); m != nil {
+		b := *m
+		main = &b
+	} else {
+		upcoming, err := fetch("upcoming")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if m := pick(upcoming); m != nil {
+			b := *m
+			main = &b
+		}
+	}
+	if vertSID != "" {
+		for _, status := range []string{"active", "upcoming"} {
+			items, err := fetch(status)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for i := range items {
+				if Str(items[i].BoundStreamID) == vertSID {
+					b := items[i]
+					vert = &b
+					break
+				}
+			}
+			if vert != nil {
+				break
+			}
+		}
+	}
+	return main, active, vert, nil
 }
 
 // ListBroadcasts lists one broadcastStatus bucket (active|upcoming|completed).
@@ -515,18 +582,39 @@ func (c *Client) StreamHealth(ctx context.Context, streamKey string) (*Ingest, e
 	if streamKey == "" {
 		return nil, nil
 	}
+	m, err := c.StreamsHealth(ctx, []string{streamKey})
+	if err != nil {
+		return nil, err
+	}
+	return m[streamKey], nil
+}
+
+// StreamsHealth is StreamHealth for several keys in one liveStreams call (1
+// unit): every key maps to its ingest, or nil when the key does not belong
+// to this channel.
+func (c *Client) StreamsHealth(ctx context.Context, keys []string) (map[string]*Ingest, error) {
+	out := map[string]*Ingest{}
+	for _, k := range keys {
+		if k != "" {
+			out[k] = nil
+		}
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
 	items, err := c.streams(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, s := range items {
-		if s.CDN.IngestionInfo.StreamName != streamKey {
+		name := s.CDN.IngestionInfo.StreamName
+		if in, ok := out[name]; !ok || in != nil {
 			continue
 		}
-		return &Ingest{ID: s.ID, Title: s.Snippet.Title, StreamStatus: Str(s.Status.StreamStatus),
-			Health: Str(s.Status.HealthStatus.Status), Reasons: s.reasons(true)}, nil
+		out[name] = &Ingest{ID: s.ID, Title: s.Snippet.Title, StreamStatus: Str(s.Status.StreamStatus),
+			Health: Str(s.Status.HealthStatus.Status), Reasons: s.reasons(true)}
 	}
-	return nil, nil
+	return out, nil
 }
 
 // String makes an Ingest readable in logs.
