@@ -45,6 +45,7 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `lake_facts.py`, `chat_game.py` | `internal/lakefacts`, `internal/chatgame` | To do |
 | `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin`, `internal/audio` | To do |
 | `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | To do |
+| Vertical 9:16 stream (`start.sh` "VERTICAL 9:16", `vertical_stream.py`, vertical relay in `relays.py`, two-room chat in `chat_game.py`) | `internal/pipeline`, `internal/engine`, `internal/relays`, `internal/secrets`, later `internal/chatgame` | To do: [issue #13](https://github.com/McGeaverBeaver/VantageCamLive/issues/13) |
 | Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `cmd/...`, `installer/` | To do |
 | Docker image on the Go build | `Dockerfile` | Last step |
 
