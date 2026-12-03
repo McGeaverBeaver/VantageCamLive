@@ -104,6 +104,15 @@ jobs:
           cp mtx/mediamtx.exe dist/
           cp mtx/LICENSE dist/licenses/MediaMTX-LICENSE.txt
 
+      # Real stream on Windows with the exact programs the installer ships:
+      # test camera -> Go engine -> fake ingest, camera loss (BRB card),
+      # recovery and a managed restart.
+      - name: End-to-end stream test (bundled FFmpeg and MediaMTX)
+        run: |
+          export PATH="$PWD/dist:$PATH"
+          ffmpeg -version | head -1
+          VCL_MEDIAMTX="$PWD/dist/mediamtx.exe" go test ./internal/engine -run Integration -v -timeout 10m
+
       - name: WebView2 bootstrapper
         run: curl -fsSL -o dist/MicrosoftEdgeWebview2Setup.exe "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
