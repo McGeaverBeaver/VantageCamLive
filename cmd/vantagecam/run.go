@@ -9,21 +9,26 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/McGeaverBeaver/VantageCamLive/internal/engine"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/events"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/homeassistant"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/ingest"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/lakefacts"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/layout"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/mqtt"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/notify"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/overlays"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/paths"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/presence"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/redact"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/relays"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/rtmprelay"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/scenes"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/schedule"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/secrets"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/sponsors"
 	"github.com/McGeaverBeaver/VantageCamLive/internal/sun"
@@ -156,6 +161,71 @@ func wireOverlays(e *engine.Engine, store *secrets.Store, dir string, logf func(
 			lf("[Facts] could not create the blank card (%v)", err)
 		}
 		go facts.Run(ctx)
+		startAutomation(ctx, e, store, lib, sr, dir, logf)
+	}
+}
+
+// startAutomation runs the scene scheduler and, when configured, the Home
+// Assistant connector (which drives the presence rules) and the MQTT bridge.
+// Each is supervised: a panic is logged and the loop restarts after 15 s,
+// and none of them can stop the stream.
+func startAutomation(ctx context.Context, e *engine.Engine, store *secrets.Store, lib *scenes.Library,
+	sr *sun.Resolver, dir string, logf func(string)) {
+	record := func(typ, msg, level string) {
+		if e.Events != nil {
+			e.Events.Record(typ, msg, level)
+		}
+	}
+	sched := &schedule.Scheduler{Dir: dir, Scenes: lib, Sun: sr, Logf: logf, Event: record}
+	go supervise(ctx, "[Schedule] scheduler", logf, sched.Run)
+
+	rules := &presence.Engine{Dir: dir, Scenes: lib, Logf: logf, Event: record}
+	if ha := homeassistant.ConfigFromEnv(store.Get("ha_token")); ha.Configured() {
+		logf(fmt.Sprintf("--- Starting Home Assistant connector (%s) ---", ha.URL))
+		b := &homeassistant.Bridge{Cfg: ha, Dir: dir, Events: e.Events, Logf: logf,
+			Tick: func() { rules.Tick() }}
+		go supervise(ctx, "[HA] connector", logf, b.Run)
+	}
+	if mc := mqtt.ConfigFromEnv(store.Get("mqtt_pass")); mc.Configured() {
+		logf(fmt.Sprintf("--- Starting MQTT bridge (broker %s:%d) ---", mc.Host, mc.Port))
+		cam := &mqtt.CameraProbe{URL: func() string { return store.Get("rtsp_source") }}
+		b := &mqtt.Bridge{Cfg: mc, Scenes: lib, Events: e.Events, Logf: logf,
+			Health: func() mqtt.Health { return encoderHealth(e, cam) }}
+		go supervise(ctx, "[MQTT] bridge", logf, b.Run)
+	}
+}
+
+// encoderHealth is the MQTT health sensors, from the engine's own state.
+func encoderHealth(e *engine.Engine, cam *mqtt.CameraProbe) mqtt.Health {
+	running, _, _ := e.Encoder()
+	_, err := os.Stat(e.Files.Paused())
+	broadcasting := running && err != nil
+	mode, _ := os.ReadFile(e.Files.StreamMode())
+	fallback := strings.TrimSpace(string(mode)) == "fallback"
+	return mqtt.Health{"camera_reachable": cam.Reachable(time.Now()), "encoder_running": &running,
+		"broadcasting": &broadcasting, "fallback_active": &fallback}
+}
+
+// supervise runs fn until ctx ends; a panic is logged and fn restarts in 15 s.
+func supervise(ctx context.Context, name string, logf func(string), fn func(context.Context)) {
+	for ctx.Err() == nil {
+		crashed := func() (crashed bool) {
+			defer func() {
+				if r := recover(); r != nil {
+					logf(fmt.Sprintf("%s crashed (%v) - restarting in 15s", name, r))
+					crashed = true
+				}
+			}()
+			fn(ctx)
+			return false
+		}()
+		if !crashed {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(15 * time.Second):
+		}
 	}
 }
 
