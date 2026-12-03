@@ -157,6 +157,13 @@ jobs:
           if ($first -ne '302 http://127.0.0.1:9999/setup') { throw "first start should open the setup wizard, got: $first" }
           $r = Invoke-WebRequest http://127.0.0.1:9999/setup -UseBasicParsing
           if ($r.Content -notmatch 'VantageCam Live setup') { throw "setup page missing" }
+          # Tray icon starts and stays up (a second start must not add another)
+          $app = "$env:ProgramFiles\VantageCam Live\vantagecam-app.exe"
+          Start-Process $app -ArgumentList 'tray'; Start-Sleep 3
+          Start-Process $app -ArgumentList 'tray'; Start-Sleep 3
+          $n = @(Get-Process vantagecam-app -ErrorAction SilentlyContinue).Count
+          if ($n -ne 1) { throw "expected one tray process, found $n" }
+          Stop-Process -Name vantagecam-app -Force
           & "$env:ProgramFiles\VantageCam Live\vantagecam.exe" firewall status
           icacls "$env:ProgramData\VantageCamLive"
           Get-Content "$env:ProgramData\VantageCamLive\vantagecam.log" -Tail 40

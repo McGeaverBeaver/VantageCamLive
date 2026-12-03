@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -258,15 +260,60 @@ type graph struct {
 	last   string
 	inputs []string
 	next   int // index of the next input
+	goos   string
 }
 
-func newGraph(base string, firstInput int) *graph {
-	return &graph{chain: base, last: "base", next: firstInput}
+func newGraph(base string, firstInput int, goos string) *graph {
+	return &graph{chain: base, last: "base", next: firstInput, goos: goos}
+}
+
+// OverlayInput is the FFmpeg input for one overlay playlist.
+//
+// Linux and Docker read the playlist (concat, looped), which re-opens the
+// picture at each entry, so a picture replaced on disk airs at the next
+// entry. On Windows that cannot work: FFmpeg keeps the picture open for the
+// whole entry, and Windows refuses to replace a file another program has
+// open, so a scene take or a new weather card failed with "Access is
+// denied". There FFmpeg reads the picture itself once a second (image2
+// with -loop 1 opens it only for the moment it reads it), and the program
+// replaces it in between; a take airs within about two seconds. A flashing weather warning shows its normal
+// picture on Windows.
+func OverlayInput(list, goos string) []string {
+	if goos == "windows" {
+		if img := playlistFirstFile(list); img != "" {
+			// -re: read one picture a second as it is due. Without it FFmpeg
+			// reads many seconds ahead and a take shows up ~15 s late.
+			return []string{"-re", "-f", "image2", "-pattern_type", "none", "-loop", "1", "-framerate", "1", "-i", img}
+		}
+	}
+	return []string{"-f", "concat", "-safe", "0", "-stream_loop", "-1", "-i", list}
+}
+
+// playlistFirstFile is the first picture a concat playlist names ("" when
+// the playlist cannot be read).
+func playlistFirstFile(list string) string {
+	data, err := os.ReadFile(list)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, "file ")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if len(rest) >= 2 && rest[0] == '\'' && rest[len(rest)-1] == '\'' {
+			rest = strings.ReplaceAll(rest[1:len(rest)-1], `'\''`, "'")
+		}
+		return filepath.FromSlash(rest)
+	}
+	return ""
 }
 
 // addOverlay draws one looping playlist; gpu blends with overlay_vaapi.
 func (g *graph) addOverlay(o Overlay, gpu bool) {
-	g.inputs = append(g.inputs, "-f", "concat", "-safe", "0", "-stream_loop", "-1", "-i", o.List)
+	g.inputs = append(g.inputs, OverlayInput(o.List, g.goos)...)
 	n := g.next
 	scale := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", o.W, o.H)
 	if gpu {
@@ -400,7 +447,7 @@ func CameraArgs(j Job) []string {
 	default:
 		base = CameraFilterCPU(s.fill())
 	}
-	g := newGraph(base, 1)
+	g := newGraph(base, 1, s.goos())
 	for _, o := range j.Overlays {
 		g.addOverlay(o, gpu)
 	}
@@ -429,7 +476,7 @@ func CameraArgs(j Job) []string {
 // same overlays, silent audio. It never decodes on the GPU.
 func FallbackArgs(j Job, image string) []string {
 	s := j.Settings
-	g := newGraph(CameraFilterCPU(s.fill()), 1)
+	g := newGraph(CameraFilterCPU(s.fill()), 1, s.goos())
 	for _, o := range j.Overlays {
 		g.addOverlay(o, false)
 	}
@@ -460,7 +507,7 @@ func CompositorArgs(j Job, localURL string) []string {
 	default:
 		base = CameraFilterCPU(s.fill())
 	}
-	g := newGraph(base, 1)
+	g := newGraph(base, 1, s.goos())
 	for _, o := range j.Overlays {
 		g.addOverlay(o, gpu)
 	}
@@ -580,7 +627,7 @@ func ProbeArgs(j Job) []string {
 	default:
 		base = CameraFilterCPU(s.fill())
 	}
-	g := newGraph(base, 1)
+	g := newGraph(base, 1, s.goos())
 	if gpu {
 		for _, o := range j.Overlays {
 			g.addOverlay(o, true)

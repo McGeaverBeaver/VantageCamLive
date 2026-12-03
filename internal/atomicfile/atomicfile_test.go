@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/McGeaverBeaver/VantageCamLive/internal/pipeline"
 )
 
 func TestWrite(t *testing.T) {
@@ -80,11 +82,13 @@ func TestSwapWhileFFmpegReads(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-nostdin",
-		"-f", "lavfi", "-re", "-i", "color=c=gray:s=64x36:r=10",
-		"-f", "concat", "-safe", "0", "-stream_loop", "-1", "-i", list,
-		"-filter_complex", "[0:v][1:v]overlay=0:0:eof_action=pass:shortest=0[v]", "-map", "[v]",
+	// The overlay input exactly as the broadcast builds it on this system.
+	args := []string{"-hide_banner", "-v", "error", "-nostdin", "-f", "lavfi", "-re", "-i", "color=c=gray:s=64x36:r=10"}
+	args = append(args, pipeline.OverlayInput(list, runtime.GOOS)...)
+	t.Logf("overlay input: %v", pipeline.OverlayInput(list, runtime.GOOS))
+	args = append(args, "-filter_complex", "[0:v][1:v]overlay=0:0:eof_action=pass:shortest=0[v]", "-map", "[v]",
 		"-t", "15", "-f", "null", "-")
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -206,5 +208,27 @@ func TestInputQueueOptional(t *testing.T) {
 	}
 	if InputQueueRejected("") || InputQueueRejected("Unknown encoder 'h264_amf'") {
 		t.Fatal("unrelated output read as a rejection")
+	}
+}
+
+// Windows reads the overlay picture itself; elsewhere the playlist.
+func TestOverlayInput(t *testing.T) {
+	dir := t.TempDir()
+	list := filepath.Join(dir, "scene_layer.txt")
+	pic := filepath.Join(dir, "it's here.png")
+	q := "'" + strings.ReplaceAll(filepath.ToSlash(pic), "'", `'\''`) + "'"
+	if err := os.WriteFile(list, []byte("file "+q+"\nduration 1\nfile "+q+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := joined(OverlayInput(list, "linux")); got != "-f concat -safe 0 -stream_loop -1 -i "+list {
+		t.Fatalf("linux: %s", got)
+	}
+	win := OverlayInput(list, "windows")
+	if joined(win[:len(win)-1]) != "-re -f image2 -pattern_type none -loop 1 -framerate 1 -i" || filepath.Clean(win[len(win)-1]) != filepath.Clean(pic) {
+		t.Fatalf("windows: %q", win)
+	}
+	// No readable playlist: the playlist input, as before.
+	if got := OverlayInput(filepath.Join(dir, "missing.txt"), "windows"); got[1] != "concat" {
+		t.Fatalf("missing playlist: %v", got)
 	}
 }

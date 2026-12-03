@@ -140,7 +140,7 @@ func (p *Preview) Args(source string, sceneLayer bool) []string {
 	}
 	for i, o := range ovs {
 		idx := i + 1
-		args = append(args, "-f", "concat", "-safe", "0", "-stream_loop", "-1", "-i", o.list)
+		args = append(args, pipeline.OverlayInput(o.list, pipeline.CurrentOS)...)
 		chain += fmt.Sprintf(";[%d:v]%s,format=rgba[ovr%d];[%s][ovr%d]overlay=%s:eof_action=pass:shortest=0[v%d]",
 			idx, o.scale, idx, last, idx, o.coords, idx)
 		last = fmt.Sprintf("v%d", idx)

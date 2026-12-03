@@ -85,6 +85,28 @@ func runSelf(elevated bool, args string) {
 
 func ptr(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
 
+const trayMutex = `Local\VantageCamLiveTray`
+
+// ensureTray starts the tray icon when it is not running, so opening
+// VantageCam Live brings it back after "Close tray icon".
+func ensureTray() {
+	if h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, ptr(trayMutex)); err == nil {
+		windows.CloseHandle(h)
+		return // already there
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	// The windowless build, so no console flashes up.
+	if app := filepath.Join(filepath.Dir(exe), "vantagecam-app.exe"); fileExists(app) {
+		exe = app
+	}
+	_ = windows.ShellExecute(0, ptr("open"), ptr(exe), ptr("tray"), nil, windows.SW_HIDE)
+}
+
+func fileExists(p string) bool { st, err := os.Stat(p); return err == nil && !st.IsDir() }
+
 // runWindow opens the admin page (or the setup wizard with "setup") in a
 // WebView2 window. A second launch brings the first window forward.
 func runWindow(args []string, stderr io.Writer) int {
@@ -92,6 +114,7 @@ func runWindow(args []string, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "setup" {
 		page = "/setup"
 	}
+	ensureTray()
 	if _, err := singleInstance(`Local\VantageCamLiveWindow`); err == errAlreadyRunning {
 		focusExisting()
 		return 0
@@ -130,7 +153,7 @@ func runWindow(args []string, stderr io.Writer) int {
 // runTray shows the tray icon: open the app, run the wizard, start or stop
 // the service, open the data folder and the log.
 func runTray(_ []string, stderr io.Writer) int {
-	if _, err := singleInstance(`Local\VantageCamLiveTray`); err == errAlreadyRunning {
+	if _, err := singleInstance(trayMutex); err == errAlreadyRunning {
 		return 0
 	}
 	systray.Run(trayReady, func() {})
@@ -152,7 +175,7 @@ func trayReady() {
 	folder := systray.AddMenuItem("Open data folder", paths.ConfigDir())
 	logItem := systray.AddMenuItem("Open log", "vantagecam.log")
 	systray.AddSeparator()
-	quit := systray.AddMenuItem("Close tray icon", "The broadcast keeps running")
+	quit := systray.AddMenuItem("Close tray icon", "The broadcast keeps running; opening VantageCam Live brings the icon back")
 	systray.SetOnTapped(func() { runSelf(false, "window") })
 
 	refresh := func() {
