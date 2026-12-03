@@ -38,16 +38,16 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `rtmp_relay.py` (adds the stream key) | `internal/rtmprelay` | Done (runs in-process) |
 | `start.sh` (supervisor, ffmpeg pipelines, fallback) | `internal/engine`, `internal/pipeline` | Done: direct and local-preview modes, BRB fallback, encoder priority (NVENC/AMF/Quick Sync/VAAPI/x264), GPU step-down; `vantagecam run` |
 | `watchdog.py` | `internal/watchdog`, `internal/notify` (Discord) | Done: runs inside `vantagecam run`; talks to the engine directly instead of PID files and signals, still writes `restart_hold` and `watchdog_state.json` |
-| `youtube_api.py` | `internal/youtube` | Done (same `youtube_snapshot.json` cache) |
+| `youtube_api.py` | `internal/youtube` | Done (same `youtube_snapshot.json` cache, including `live_broadcasts` from the vertical-stream change) |
 | `ingest_probe.py` | `internal/ingest` | Done: boot preflight and the refused-publish diagnosis |
 | `weather.py` (overlay + alerts) | `internal/weather`, `internal/render` (drawing, Pillow-compatible paste) | Done: Open-Meteo card, NWS and Environment Canada alerts, flashing warnings, built-in BRB card, icon download |
 | `start.sh` background managers (sponsor rotation, weather refresh, day/night) | `internal/overlays` | Done: same files and timings, runs inside `vantagecam run` |
 | `overlay_layout.py` | `internal/layout` | Done |
 | `sponsors.py`, `scenes.py`, `sun_times.py` | `internal/sponsors`, `internal/scenes`, `internal/sun` | Done (same `sponsors.json`, `sponsor_stats.json`, `scenes.json`, `sun_times.json`) |
-| `lake_facts.py`, `chat_game.py` | `internal/lakefacts`, `internal/chatgame` | To do |
+| `lake_facts.py`, `chat_game.py` | `internal/lakefacts` (one package; `chat.go` is the game) | Done: same files (`lake_facts*.json`, `facts_overlay.png`), Gemini with search grounding, fact-check, cost caps, card and leaderboard, chat game across every live broadcast's chat |
 | `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin`, `internal/audio` | To do |
 | `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | To do |
-| Vertical 9:16 stream (`start.sh` "VERTICAL 9:16", `vertical_stream.py`, vertical relay in `relays.py`, two-room chat in `chat_game.py`) | `internal/pipeline`, `internal/engine`, `internal/relays`, `internal/secrets`, later `internal/chatgame` | To do: [issue #13](https://github.com/McGeaverBeaver/VantageCamLive/issues/13) |
+| Vertical 9:16 stream (`start.sh` "VERTICAL 9:16", `vertical_stream.py`, vertical relay in `relays.py`, two-room chat in `chat_game.py`) | `internal/pipeline`, `internal/engine`, `internal/relays`, `internal/secrets` | Partly done: snapshot `live_broadcasts`, main broadcast picked by our key's stream, two-room chat game. Still to do: the 9:16 encoder branch, vertical relay path and destination, `youtube_vertical_key`, watchdog keeping every live broadcast public ([issue #13](https://github.com/McGeaverBeaver/VantageCamLive/issues/13)) |
 | Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `cmd/...`, `installer/` | To do |
 | Docker image on the Go build | `Dockerfile` | Last step |
 

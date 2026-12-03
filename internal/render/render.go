@@ -12,6 +12,7 @@ import (
 	_ "image/gif"  // decoders for sponsor logos and backgrounds
 	_ "image/jpeg" //
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 	_ "golang.org/x/image/webp" //
@@ -50,28 +52,80 @@ func FontCandidates() []string {
 	return c
 }
 
+// RegularCandidates are the regular-weight equivalents (DejaVu Sans), used
+// for body text on the Lake Facts card.
+func RegularCandidates() []string {
+	c := []string{os.Getenv("VANTAGECAM_FONT_REGULAR")}
+	if exe, err := os.Executable(); err == nil {
+		c = append(c, filepath.Join(filepath.Dir(exe), "fonts", "DejaVuSans.ttf"))
+	}
+	c = append(c,
+		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+		"/usr/share/fonts/TTF/DejaVuSans.ttf",
+		"/usr/share/fonts/dejavu/DejaVuSans.ttf",
+	)
+	if runtime.GOOS == "windows" {
+		win := os.Getenv("WINDIR")
+		if win == "" {
+			win = `C:\Windows`
+		}
+		c = append(c, filepath.Join(win, "Fonts", "DejaVuSans.ttf"),
+			filepath.Join(win, "Fonts", "segoeui.ttf"), filepath.Join(win, "Fonts", "arial.ttf"))
+	}
+	return c
+}
+
 var (
-	fontOnce sync.Once
-	theFont  *opentype.Font
-	faceMu   sync.Mutex
-	faces    = map[float64]font.Face{}
+	fontOnce    sync.Once
+	theFont     *opentype.Font
+	regularOnce sync.Once
+	regularFont *opentype.Font
+	faceMu      sync.Mutex
+	faces       = map[float64]font.Face{}
+	regFaces    = map[float64]font.Face{}
 )
 
-func loadFont() *opentype.Font {
-	fontOnce.Do(func() {
-		for _, p := range FontCandidates() {
-			if p == "" {
-				continue
-			}
-			if data, err := os.ReadFile(p); err == nil {
-				if f, err := opentype.Parse(data); err == nil {
-					theFont = f
-					return
-				}
+func parseFirst(paths []string, fallback []byte) *opentype.Font {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if data, err := os.ReadFile(p); err == nil {
+			if f, err := opentype.Parse(data); err == nil {
+				return f
 			}
 		}
-		theFont, _ = opentype.Parse(gobold.TTF)
-	})
+	}
+	f, _ := opentype.Parse(fallback)
+	return f
+}
+
+// RegularFace is the regular-weight font at a pixel size (cached).
+func RegularFace(size float64) font.Face {
+	regularOnce.Do(func() { regularFont = parseFirst(RegularCandidates(), goregular.TTF) })
+	faceMu.Lock()
+	defer faceMu.Unlock()
+	if f, ok := regFaces[size]; ok {
+		return f
+	}
+	f, err := opentype.NewFace(regularFont, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingNone})
+	if err != nil {
+		panic(err)
+	}
+	regFaces[size] = f
+	return f
+}
+
+// FaceStyle picks the bold or regular face.
+func FaceStyle(size float64, bold bool) font.Face {
+	if bold {
+		return Face(size)
+	}
+	return RegularFace(size)
+}
+
+func loadFont() *opentype.Font {
+	fontOnce.Do(func() { theFont = parseFirst(FontCandidates(), gobold.TTF) })
 	return theFont
 }
 
@@ -116,6 +170,75 @@ func Text(dst draw.Image, face font.Face, x, y float64, s string, c color.Color)
 	d := font.Drawer{Dst: dst, Src: image.NewUniform(c), Face: face,
 		Dot: fixed.Point26_6{X: fixed.Int26_6(x * 64), Y: fixed.Int26_6((y + asc) * 64)}}
 	d.DrawString(s)
+}
+
+// TextCentered draws s centred on (cx, cy), Pillow's anchor "mm": the
+// middle of the advance width and of the ascender-descender span.
+func TextCentered(dst draw.Image, face font.Face, cx, cy float64, s string, c color.Color) {
+	m := face.Metrics()
+	asc, desc := float64(m.Ascent)/64, float64(m.Descent)/64
+	Text(dst, face, cx-Width(face, s)/2, cy-(asc+desc)/2, s, c)
+}
+
+// RoundedRect fills the inclusive box x0,y0-x1,y1 with radius-r corners,
+// replacing what was there (Pillow's rounded_rectangle fill on RGBA).
+func RoundedRect(dst draw.Image, x0, y0, x1, y1, r int, c color.Color) {
+	r = max(0, min(r, (x1-x0+1)/2, (y1-y0+1)/2))
+	rr := float64(r)
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			var cx, cy float64
+			switch {
+			case x < x0+r && y < y0+r:
+				cx, cy = float64(x0+r), float64(y0+r)
+			case x > x1-r && y < y0+r:
+				cx, cy = float64(x1-r), float64(y0+r)
+			case x < x0+r && y > y1-r:
+				cx, cy = float64(x0+r), float64(y1-r)
+			case x > x1-r && y > y1-r:
+				cx, cy = float64(x1-r), float64(y1-r)
+			default:
+				dst.Set(x, y, c)
+				continue
+			}
+			dx, dy := float64(x)-cx, float64(y)-cy
+			if dx*dx+dy*dy <= (rr+0.5)*(rr+0.5) {
+				dst.Set(x, y, c)
+			}
+		}
+	}
+}
+
+// Arc draws a ring of the given width inside the inclusive box, from start
+// to end degrees (0 = 3 o'clock, clockwise, as Pillow), replacing pixels.
+// start=0, end=360 is a full circle (Pillow's ellipse outline).
+func Arc(dst draw.Image, x0, y0, x1, y1 int, start, end float64, width int, c color.Color) {
+	cx, cy := float64(x0+x1)/2, float64(y0+y1)/2
+	outer := float64(x1-x0) / 2
+	inner := outer - float64(width)
+	full := end-start >= 360
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			dx, dy := float64(x)-cx, float64(y)-cy
+			d := math.Hypot(dx, dy)
+			if d > outer+0.5 || d <= inner+0.5 {
+				continue
+			}
+			if !full {
+				a := math.Atan2(dy, dx) * 180 / math.Pi
+				for a < start {
+					a += 360
+				}
+				for a >= start+360 {
+					a -= 360
+				}
+				if a > end {
+					continue
+				}
+			}
+			dst.Set(x, y, c)
+		}
+	}
 }
 
 // Fill paints r with c, blending (Pillow's rectangle fill on RGBA replaces;

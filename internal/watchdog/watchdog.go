@@ -61,7 +61,12 @@ func (s ServiceAPI) AccessToken(ctx context.Context) (string, error) {
 	return s.Client.AccessToken(ctx)
 }
 func (s ServiceAPI) ActiveBroadcast(ctx context.Context) (*youtube.Broadcast, error) {
-	return s.Client.ActiveBroadcast(ctx)
+	key := ""
+	if s.StreamKey != nil {
+		key = s.StreamKey()
+	}
+	main, _, err := s.Client.ActiveBroadcasts(ctx, key)
+	return main, err
 }
 func (s ServiceAPI) GetBroadcast(ctx context.Context, id string) (*youtube.Broadcast, error) {
 	return s.Client.GetBroadcast(ctx, id)

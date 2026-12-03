@@ -263,3 +263,25 @@ func TestDiagnostics(t *testing.T) {
 		t.Fatalf("stream key leaked or not masked: %s", raw)
 	}
 }
+
+// With the vertical stream on there are two broadcasts on air: the main one
+// is the one bound to our key's stream, and both are listed.
+func TestSnapshotTwoLiveBroadcasts(t *testing.T) {
+	vertical := broadcast("v1", "live", "s9")
+	vertical["snippet"].(map[string]any)["liveChatId"] = "chat-v"
+	f := &fake{active: []map[string]any{vertical, broadcast("b1", "live", "s1")},
+		streams: []map[string]any{stream("s9", "vertical-key-000", "active", "good"), stream("s1", "key-abcdefgh-1234", "active", "good")}}
+	s, _ := setup(t, f)
+	snap := s.Snapshot(context.Background(), 0)
+	if snap.Broadcast == nil || snap.Broadcast.ID != "b1" {
+		t.Fatalf("main = %+v", snap.Broadcast)
+	}
+	if len(snap.LiveBroadcasts) != 2 || Str(snap.LiveBroadcasts[0].LiveChatID) != "chat-v" ||
+		snap.LiveBroadcasts[0].Viewers == nil || *snap.LiveBroadcasts[0].Viewers != 17 {
+		t.Fatalf("live = %+v", snap.LiveBroadcasts)
+	}
+	data, _ := os.ReadFile(s.SnapshotFile)
+	if !strings.Contains(string(data), `"live_broadcasts":[{"id":"v1"`) {
+		t.Fatalf("file: %s", data)
+	}
+}

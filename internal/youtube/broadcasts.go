@@ -117,18 +117,45 @@ const broadcastParts = "id,status,snippet,contentDetails"
 // ActiveBroadcast is the broadcast on air, or else the next upcoming one, or
 // nil when the channel has neither.
 func (c *Client) ActiveBroadcast(ctx context.Context) (*Broadcast, error) {
+	main, _, err := c.ActiveBroadcasts(ctx, "")
+	return main, err
+}
+
+// ActiveBroadcasts returns main (as ActiveBroadcast) and every broadcast on
+// air: the 16:9 one plus, with the vertical stream on, the 9:16 one. With
+// more than one on air, main is the one bound to streamKey's stream, so the
+// broadcast controls never pick up the vertical broadcast by accident.
+func (c *Client) ActiveBroadcasts(ctx context.Context, streamKey string) (*Broadcast, []Broadcast, error) {
 	for _, status := range []string{"active", "upcoming"} {
 		var res broadcastList
 		q := url.Values{"part": {broadcastParts}, "broadcastStatus": {status}, "broadcastType": {"all"}}
 		if err := c.getJSON(ctx, c.api("/liveBroadcasts", q), &res); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if len(res.Items) > 0 {
-			b := record(res.Items[0], status)
-			return &b, nil
+		if len(res.Items) == 0 {
+			continue
 		}
+		items := make([]Broadcast, 0, len(res.Items))
+		for _, b := range res.Items {
+			items = append(items, record(b, status))
+		}
+		main := items[0]
+		if len(items) > 1 && streamKey != "" {
+			if in, err := c.StreamHealth(ctx, streamKey); err == nil && in != nil {
+				for _, b := range items {
+					if Str(b.BoundStreamID) == in.ID {
+						main = b
+						break
+					}
+				}
+			}
+		}
+		if status != "active" {
+			items = nil
+		}
+		return &main, items, nil
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // ListBroadcasts lists one broadcastStatus bucket (active|upcoming|completed).

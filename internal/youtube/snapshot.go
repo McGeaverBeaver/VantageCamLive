@@ -21,6 +21,19 @@ type Snapshot struct {
 	Kind       string     `json:"kind"`
 	Note       string     `json:"note"`
 	IngestNote string     `json:"ingest_note,omitempty"`
+	// LiveBroadcasts is every broadcast on air (the chat game reads the
+	// vertical broadcast's chat too).
+	LiveBroadcasts []LiveBroadcast `json:"live_broadcasts,omitempty"`
+}
+
+// LiveBroadcast is the short record of one broadcast on air.
+type LiveBroadcast struct {
+	ID            string  `json:"id"`
+	Title         string  `json:"title"`
+	LiveChatID    *string `json:"live_chat_id"`
+	Viewers       *int    `json:"viewers"`
+	WatchURL      string  `json:"watch_url"`
+	BoundStreamID *string `json:"bound_stream_id"`
 }
 
 // Time is when the snapshot was taken.
@@ -117,7 +130,7 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 		snap.Note = "Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and YOUTUBE_REFRESH_TOKEN to control the broadcast from here."
 		return snap
 	}
-	b, err := s.Client.ActiveBroadcast(ctx)
+	b, live, err := s.Client.ActiveBroadcasts(ctx, s.key())
 	if err != nil {
 		ye := AsError(err)
 		snap.Kind, snap.Note = ye.Kind, ye.Message
@@ -130,6 +143,18 @@ func (s *Service) Snapshot(ctx context.Context, maxAge time.Duration) Snapshot {
 		}
 	}
 	snap.Broadcast = b
+	snap.LiveBroadcasts = []LiveBroadcast{}
+	for _, lb := range live {
+		if b != nil && lb.ID == b.ID {
+			lb = *b
+		} else if len(live) > 1 {
+			if v, err := s.Client.Viewers(ctx, lb.ID); err == nil {
+				lb.Viewers = v
+			}
+		}
+		snap.LiveBroadcasts = append(snap.LiveBroadcasts, LiveBroadcast{ID: lb.ID, Title: lb.Title,
+			LiveChatID: lb.LiveChatID, Viewers: lb.Viewers, WatchURL: lb.WatchURL, BoundStreamID: lb.BoundStreamID})
+	}
 	if b == nil {
 		snap.Note = "No active or upcoming broadcast on this channel."
 	}
