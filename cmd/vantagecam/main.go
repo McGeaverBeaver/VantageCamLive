@@ -34,6 +34,8 @@ const usage = `usage: vantagecam <command>
   window                        open the admin page in an app window (Windows)
   tray                          tray icon with Open and status (Windows)
   version                       print the version
+  setup-link                    print the address to open the admin page (with the
+                                setup code before the first login exists)
   secrets status                list secrets (masked) and where each comes from
   secrets migrate               move secrets from environment variables into the store
   secrets has NAME              exit 0 when the secret is set
@@ -71,6 +73,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runWindow(args[1:], stderr)
 	case "tray":
 		return runTray(args[1:], stderr)
+	case "setup-link":
+		return runSetupLink(store, stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "VantageCam Live", Version)
 		return 0

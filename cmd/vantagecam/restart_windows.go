@@ -10,6 +10,8 @@ import (
 
 const isWindows = true
 
+func underSystemd() bool { return false }
+
 // restartService starts a separate helper that stops and starts the
 // service; a service cannot restart itself from inside.
 func restartService() error {

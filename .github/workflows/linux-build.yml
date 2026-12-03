@@ -1,0 +1,189 @@
+name: Linux install
+
+# Builds VantageCam Live for Linux (the Go version) for the one-command
+# installer (install.sh): Raspberry Pi and other arm64 boards, 32-bit
+# Raspberry Pi OS (armv7) and x86-64 PCs.
+#   - every run: build the three tarballs, then run install.sh on an x86-64
+#     and an arm64 runner like a user would (systemd service, port 80, setup
+#     code, wizard), upgrade it, and uninstall it.
+#   - pushes to main: publish the tarballs to the "dev" pre-release, which
+#     install.sh uses until a release has Linux builds (only when the commit
+#     is still the head of main, see CONTRIBUTING.md).
+#   - v* tags: attach the tarballs to that release; install.sh then uses it.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'admin_ui.html'
+      - 'internal/admin/setup.html'
+      - 'install.sh'
+      - 'installer/THIRD_PARTY.txt'
+      - '.github/workflows/linux-build.yml'
+  workflow_dispatch:
+
+# CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
+# cancels the older one; tags never.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and package
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="0.0.0-dev.${GITHUB_RUN_NUMBER}+${GITHUB_SHA::7}"; fi
+          mkdir -p dist
+          for target in amd64:amd64: arm64:arm64: armv7:arm:7; do
+            IFS=: read -r name goarch goarm <<<"$target"
+            pkg="pkg-$name"; mkdir -p "$pkg/licenses"
+            GOOS=linux GOARCH="$goarch" GOARM="$goarm" go build -trimpath \
+              -ldflags "-s -w -X main.Version=$v" -o "$pkg/vantagecam" ./cmd/vantagecam
+            cp LICENSE "$pkg/licenses/VantageCamLive-LICENSE.txt"
+            cp installer/THIRD_PARTY.txt "$pkg/licenses/THIRD_PARTY.txt"
+            tar -C "$pkg" -czf "dist/vantagecam-linux-$name.tar.gz" vantagecam licenses
+          done
+          cp install.sh dist/
+          (cd dist && sha256sum vantagecam-linux-*.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS)
+          tar -xzOf dist/vantagecam-linux-amd64.tar.gz vantagecam > /tmp/vc && chmod +x /tmp/vc && /tmp/vc version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vantagecam-linux
+          path: dist/
+          retention-days: 14
+
+  # Install on real machines like a user would: x86-64 and arm64 (the same
+  # processor family as a Raspberry Pi 4/5 on 64-bit Raspberry Pi OS).
+  install-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vantagecam-linux
+          path: dist
+
+      - name: Install (port 80, no questions)
+        run: |
+          chmod +x dist/install.sh
+          sudo dist/install.sh --yes --port 80 --tarball "dist/vantagecam-linux-${{ matrix.arch }}.tar.gz" | tee install.out
+          grep -q '/setup?code=' install.out || { echo "no setup link printed"; exit 1; }
+
+      - name: Check the service, the setup code and the wizard
+        run: |
+          set -x
+          systemctl is-active vantagecam
+          test "$(systemctl show -p User --value vantagecam)" = vantagecam
+          ps -o user:20= -C vantagecam | grep -qx vantagecam
+          sudo ss -ltnp 'sport = :80' | grep -q vantagecam
+          ip="$(hostname -I | awk '{print $1}')"
+          # From another device: "/" goes to the wizard, which asks for the code.
+          test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://$ip/")" = "302 http://$ip/setup"
+          curl -s "http://$ip/setup" | grep -q 'Enter your setup code'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://$ip/setup?code=WRONGWRONG")" = 403
+          code="$(sed -n 's/.*setup?code=\([A-Z0-9-]*\).*/\1/p' install.out | head -1)"
+          test "$(curl -s -c jar -o /dev/null -w '%{http_code}' "http://$ip/setup?code=$code")" = 302
+          curl -s -b jar "http://$ip/setup" | grep -q 'VantageCam Live setup'
+          curl -s -b jar "http://$ip/api/setup/state" | grep -q '"os":"linux"'
+          curl -sf -b jar -H 'Content-Type: application/json' \
+            -d '{"user":"ci","password":"ci-password-123"}' "http://$ip/api/setup/password" | grep -q '"ok":true'
+          sudo test ! -e /var/lib/vantagecamlive/setup_code
+          # The wizard's restart goes through systemd.
+          pid="$(systemctl show -p MainPID --value vantagecam)"
+          curl -sf -u ci:ci-password-123 -H 'Content-Type: application/json' -d '{}' "http://$ip/api/setup/restart" | grep -q '"ok":true'
+          for i in $(seq 30); do
+            new="$(systemctl show -p MainPID --value vantagecam)"
+            if [ "$new" != "$pid" ] && [ "$new" != 0 ] && curl -sf -o /dev/null http://127.0.0.1/api/health; then break; fi
+            sleep 1
+          done
+          test "$new" != "$pid"
+          curl -sf -u ci:ci-password-123 "http://$ip/api/status" >/dev/null
+          vantagecam setup-link | grep -q "http://$ip/"
+          sudo vantagecam secrets status
+
+      - name: Upgrade keeps settings and the port
+        run: |
+          sudo /opt/vantagecamlive/install.sh --yes --tarball "dist/vantagecam-linux-${{ matrix.arch }}.tar.gz"
+          grep -q '^ADMIN_PORT=80$' <(sudo cat /var/lib/vantagecamlive/settings.env)
+          curl -sf -u ci:ci-password-123 http://127.0.0.1/api/status >/dev/null
+
+      - name: Uninstall
+        run: |
+          sudo vantagecam uninstall
+          ! systemctl cat vantagecam 2>/dev/null
+          test ! -e /opt/vantagecamlive && test ! -e /usr/local/bin/vantagecam
+          sudo test -f /var/lib/vantagecamlive/secrets.json
+          sudo /bin/bash dist/install.sh --uninstall --purge
+          test ! -e /var/lib/vantagecamlive
+
+      - name: Log
+        if: failure()
+        run: sudo journalctl -u vantagecam -n 200 --no-pager || true
+
+  publish:
+    needs: install-test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vantagecam-linux
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          files=(vantagecam-linux-*.tar.gz install.sh SHA256SUMS)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+              gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "$tag" --generate-notes
+            gh release upload "$tag" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
+          # "dev" follows main: only the newest commit may move it.
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::Skipping: $GITHUB_SHA is no longer the head of main ($head is). Only the newest commit publishes."
+            exit 0
+          fi
+          notes="Newest Linux build from main (${GITHUB_SHA::7}), used by install.sh until a release has Linux builds. Not a release."
+          if gh release view dev -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit dev -R "$GITHUB_REPOSITORY" --prerelease --notes "$notes" >/dev/null
+          else
+            gh release create dev -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Development build (main)" --notes "$notes"
+          fi
+          gh release upload dev "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber

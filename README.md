@@ -23,6 +23,16 @@ Transform a standard security camera feed into a professional broadcast without 
 - 🛡️ **Self-Healing** — Detects failures and auto-recovers with Discord notifications
 - 📺 **Never Goes Offline** — "We'll Be Right Back" screen keeps YouTube alive during camera outages
 
+### 🍓 Raspberry Pi and Linux: one command
+
+No Docker needed. On a Raspberry Pi or any Linux machine, run this in a terminal, press Enter for port 80, then open the address it prints on your phone to finish setup:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/McGeaverBeaver/VantageCamLive/main/install.sh | sudo bash
+```
+
+Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *(New: runs the Go version, still being proven on real hardware.)*
+
 ---
 
 ## 📋 Table of Contents

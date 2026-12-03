@@ -482,6 +482,14 @@
     uploadNote();
     $('encPrio').value = ST.encoder || 'auto';
     W.net = e.FIREWALL_MODE || (ST.admin_bind === '127.0.0.1' ? 'local' : 'lan');
+    // On a headless install opened from a phone, "This PC only" would lock you out.
+    const onBox = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+    const localOpt = document.querySelector('input[name=net][value=local]');
+    if (localOpt && !onBox && ST.os !== 'windows') {
+      localOpt.disabled = true;
+      localOpt.parentElement.querySelector('small').textContent = 'Not available: you are using another device, so this would lock you out.';
+      if (W.net === 'local') W.net = 'lan';
+    }
     const radio = document.querySelector('input[name=net][value=' + W.net + ']'); if (radio) radio.checked = true;
     const b = $('bindIP'); b.innerHTML = '<option value="0.0.0.0">All network adapters</option>';
     (ST.interfaces || []).forEach(i => i.addrs.forEach(a => { const o = document.createElement('option'); o.value = a; o.textContent = a + ' (' + i.name + ')'; b.appendChild(o); }));

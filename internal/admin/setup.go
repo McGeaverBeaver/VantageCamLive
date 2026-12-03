@@ -168,7 +168,11 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	if !s.PasswordUsable() {
-		if !localRequest(r) {
+		if !localRequest(r) && !s.setupCodeOK(r) {
+			// A headless install has a setup code (setupcode.go).
+			if s.trySetupCode(w, r) {
+				return
+			}
 			sendBytes(w, []byte(firstRunRemotePage), "text/html; charset=utf-8", 503, "")
 			return
 		}
@@ -389,6 +393,7 @@ func (s *Server) setupPassword(w http.ResponseWriter, r *http.Request) {
 	s.userMu.Lock()
 	s.userName = user
 	s.userMu.Unlock()
+	s.clearSetupCode() // the login protects the wizard from now on
 	s.log("Setup wizard: admin login saved for " + user)
 	sendJSON(w, obj{"ok": true, "user": user, "message": "Login saved"}, 200)
 }

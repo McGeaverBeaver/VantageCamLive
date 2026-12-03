@@ -36,8 +36,10 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request) {
 		s.handleSetup(w, r)
 		return
 	}
-	if (path == "/" || path == "/index.html") && s.Wizard.Enabled && !s.PasswordUsable() && localRequest(r) {
-		// First start on Windows: the wizard creates the login.
+	if (path == "/" || path == "/index.html") && s.Wizard.Enabled && !s.PasswordUsable() &&
+		(localRequest(r) || s.setupCode() != "") {
+		// First start: the wizard creates the login (on a headless Linux
+		// install, after the setup code).
 		w.Header().Set("Location", "/setup")
 		sendBytes(w, nil, "text/plain", 302, "")
 		return

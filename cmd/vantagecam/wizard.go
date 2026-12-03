@@ -16,7 +16,7 @@ import (
 // the network list. Off Windows only the wizard's own checks are available.
 func wizardHooks(cfg engine.Config, exe string) admin.WizardHooks {
 	h := admin.WizardHooks{Enabled: admin.WizardDefault(), FFprobe: cfg.FFprobe, IsService: winsvc.IsService()}
-	if h.IsService {
+	if h.IsService || underSystemd() {
 		h.Restart = restartService
 	}
 	if isWindows {
