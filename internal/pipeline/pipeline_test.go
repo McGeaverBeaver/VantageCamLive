@@ -33,7 +33,7 @@ func TestVAAPIGPUMatchesStartSh(t *testing.T) {
 		";[2:v]scale=500:500:force_original_aspect_ratio=decrease,format=rgba,premultiply=inplace=1,format=bgra,hwupload[ovr2];[v1][ovr2]overlay_vaapi=x=20:y=20:eof_action=pass:shortest=0[v2]" +
 		";[v2]scale_vaapi=w=2560:h=1440:mode=hq:format=nv12[vfinal]"
 	want := "-hide_banner -loglevel warning -nostats -init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va " +
-		"-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi " + joined(RTSPInputBase) + " -i rtsp://127.0.0.1:8554/cam " +
+		"-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi " + joined(RTSPInput()) + " -i rtsp://127.0.0.1:8554/cam " +
 		"-f concat -safe 0 -stream_loop -1 -i /config/scene_layer.txt -f concat -safe 0 -stream_loop -1 -i /config/ad_playlist_tl.txt " +
 		"-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex " + chain + " -map [vfinal] -map 3:a " +
 		"-c:v h264_vaapi -profile:v high -compression_level 1 -bf 2 -g 60 -rc_mode QVBR -global_quality 22 -b:v 14500k -maxrate 14500k -bufsize 29000k " +
@@ -183,5 +183,28 @@ func TestLocalCompositorAndRestreamer(t *testing.T) {
 	if !strings.Contains(got, "-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi -rtsp_transport tcp -i rtsp://127.0.0.1:8554/live") ||
 		!strings.Contains(got, "-vf scale_vaapi=w=2560:h=1440:mode=hq:format=nv12 -map 0:v:0 -map 0:a:0?") {
 		t.Fatal(got)
+	}
+}
+
+// Newer FFmpeg builds refuse -thread_queue_size before an input; the engine
+// probes for that and the option must then disappear from every command.
+func TestInputQueueOptional(t *testing.T) {
+	defer SetInputQueue(true)
+	if got := joined(RTSPInput()); !strings.HasPrefix(got, "-thread_queue_size 2048 -rtsp_transport tcp") {
+		t.Fatalf("default input options: %s", got)
+	}
+	SetInputQueue(false)
+	if got := joined(RTSPInput()); strings.Contains(got, "thread_queue_size") || !strings.HasPrefix(got, "-rtsp_transport tcp") {
+		t.Fatalf("input options without the queue: %s", got)
+	}
+	if InputQueue(512) != nil {
+		t.Fatal("InputQueue should be empty when unsupported")
+	}
+	msg := "Option thread_queue_size (set the maximum number of queued packets per stream on the muxer) cannot be applied to input url nullsrc -- you are trying to apply an input option to an output file or vice versa.\nError opening input files: Invalid argument"
+	if !InputQueueRejected(msg) {
+		t.Fatal("rejection message not recognised")
+	}
+	if InputQueueRejected("") || InputQueueRejected("Unknown encoder 'h264_amf'") {
+		t.Fatal("unrelated output read as a rejection")
 	}
 }

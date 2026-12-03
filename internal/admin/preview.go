@@ -22,6 +22,7 @@ import (
 	_ "golang.org/x/image/webp" // scene backgrounds and sponsor uploads
 
 	"github.com/McGeaverBeaver/VantageCamLive/internal/layout"
+	"github.com/McGeaverBeaver/VantageCamLive/internal/pipeline"
 )
 
 // ---------------------------------------------------------------- preview FFmpeg
@@ -92,7 +93,8 @@ func (p *Preview) Args(source string, sceneLayer bool) []string {
 		if s.Cfg.PreviewLowCPU {
 			args = append(args, "-skip_frame", "nokey")
 		}
-		args = append(args, "-thread_queue_size", "512", "-rtsp_transport", "tcp",
+		args = append(args, pipeline.InputQueue(512)...)
+		args = append(args, "-rtsp_transport", "tcp",
 			"-buffer_size", "1048576", "-max_delay", "500000",
 			"-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err",
 			"-timeout", "3000000", "-i", p.cameraURL())
@@ -399,11 +401,13 @@ func (sn *snapshotter) grab(ctx context.Context, force bool) string {
 	tmp := path + ".tmp"
 	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, s.Cfg.FFmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-thread_queue_size", "512", "-rtsp_transport", "tcp", "-buffer_size", "4194304",
+	snapArgs := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
+	snapArgs = append(snapArgs, pipeline.InputQueue(512)...)
+	snapArgs = append(snapArgs, "-rtsp_transport", "tcp", "-buffer_size", "4194304",
 		"-max_delay", "500000", "-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err",
 		"-timeout", "8000000", "-i", s.preview.cameraURL(),
 		"-frames:v", "1", "-q:v", "4", "-an", "-f", "mjpeg", tmp)
+	cmd := exec.CommandContext(cctx, s.Cfg.FFmpeg, snapArgs...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

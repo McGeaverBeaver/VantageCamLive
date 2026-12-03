@@ -22,6 +22,11 @@ on:
       - 'cmd/vantagecam/winres/**'
       - '.github/workflows/windows-build.yml'
   workflow_dispatch:
+    inputs:
+      ffmpeg_version:
+        description: 'FFmpeg version to try instead of the fixed one (for example 8.1)'
+        required: false
+        default: ''
 
 # CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
 # cancels the older one; tags never.
@@ -34,6 +39,7 @@ permissions:
 
 env:
   MTX_VERSION: v1.15.0       # same MediaMTX as the Docker image
+  FFMPEG_VERSION: '7.1.1'    # see the FFmpeg step before changing
   GO_WINRES_VERSION: v0.3.3
 
 jobs:
@@ -84,17 +90,24 @@ jobs:
           go build -trimpath -ldflags "$ld -H=windowsgui" -o dist/vantagecam-app.exe ./cmd/vantagecam
           ./dist/vantagecam.exe version
 
-      - name: FFmpeg (gyan.dev essentials build, newest release)
+      # A fixed FFmpeg version, never "the newest": FFmpeg 9 changed which
+      # options an input takes and a build made that day could not stream.
+      # Raise FFMPEG_VERSION only after the end-to-end test below passes
+      # with it ("Run workflow" takes a version to try).
+      - name: FFmpeg (gyan.dev essentials build, fixed version)
         env:
-          GH_TOKEN: ${{ github.token }}
+          TRY_VERSION: ${{ inputs.ffmpeg_version }}
         run: |
-          url="$(gh api repos/GyanD/codexffmpeg/releases/latest --jq '.assets[] | select(.name | endswith("essentials_build.zip")) | .browser_download_url')"
+          v="${TRY_VERSION:-$FFMPEG_VERSION}"
+          if [[ ! "$v" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then echo "bad FFmpeg version: $v"; exit 1; fi
+          url="https://github.com/GyanD/codexffmpeg/releases/download/${v}/ffmpeg-${v}-essentials_build.zip"
           echo "FFmpeg: $url"
           curl -fsSL -o ffmpeg.zip "$url"
           unzip -q ffmpeg.zip -d ffmpeg-src
           dir="$(dirname "$(find ffmpeg-src -name ffmpeg.exe | head -1)")"
           cp "$dir/ffmpeg.exe" "$dir/ffprobe.exe" dist/
           cp "$(find ffmpeg-src -maxdepth 2 -name 'LICENSE*' | head -1)" dist/licenses/FFmpeg-LICENSE.txt
+          ./dist/ffmpeg.exe -version | head -1
           ./dist/ffmpeg.exe -hide_banner -encoders | grep -E "h264_(nvenc|qsv|amf)|libx264"
 
       - name: MediaMTX

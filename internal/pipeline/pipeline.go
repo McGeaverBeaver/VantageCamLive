@@ -2,7 +2,9 @@ package pipeline
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // Canvas is the composition size overlays are positioned in.
@@ -11,14 +13,51 @@ const (
 	CanvasH = 1440
 )
 
-// RTSPInputBase are the camera input options, tuned for reliability over
+// rtspInputTail are the camera input options, tuned for reliability over
 // latency: TCP (retransmits), a 4 MB receive buffer, 500 ms reassembly,
-// generated timestamps, corrupt frames dropped, decode errors ignored, a
-// deep input queue and a 3 s timeout so failures are noticed quickly. The
-// input is always the loopback camera relay, never the camera URL itself.
-var RTSPInputBase = []string{
-	"-thread_queue_size", "2048", "-rtsp_transport", "tcp", "-buffer_size", "4194304",
+// generated timestamps, corrupt frames dropped, decode errors ignored and a
+// 3 s timeout so failures are noticed quickly. The input is always the
+// loopback camera relay, never the camera URL itself.
+var rtspInputTail = []string{
+	"-rtsp_transport", "tcp", "-buffer_size", "4194304",
 	"-max_delay", "500000", "-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err", "-timeout", "3000000",
+}
+
+// inputQueue says whether this FFmpeg takes -thread_queue_size on an input.
+// FFmpeg 9 made it an output-only option and refuses to start when it is
+// given for an input ("Error opening input files: Invalid argument"), so the
+// engine checks once at start (DetectInputQueue) and leaves it out there.
+var inputQueue atomic.Bool
+
+func init() { inputQueue.Store(true) }
+
+// SetInputQueue records whether -thread_queue_size may precede an input.
+func SetInputQueue(ok bool) { inputQueue.Store(ok) }
+
+// InputQueue returns the deep-input-queue option for an input, or nothing
+// when this FFmpeg does not take it there.
+func InputQueue(packets int) []string {
+	if !inputQueue.Load() {
+		return nil
+	}
+	return []string{"-thread_queue_size", strconv.Itoa(packets)}
+}
+
+// RTSPInput is the full option list that goes before the camera's -i.
+func RTSPInput() []string {
+	return append(InputQueue(2048), rtspInputTail...)
+}
+
+// InputQueueProbeArgs is a one-frame run that only fails with a message
+// naming thread_queue_size when the option is not an input option.
+func InputQueueProbeArgs() []string {
+	return []string{"-hide_banner", "-v", "error", "-nostdin", "-thread_queue_size", "8",
+		"-f", "lavfi", "-i", "nullsrc=s=16x16:r=1", "-frames:v", "1", "-f", "null", "-"}
+}
+
+// InputQueueRejected reads that probe's output.
+func InputQueueRejected(output string) bool {
+	return strings.Contains(output, "thread_queue_size") && strings.Contains(output, "cannot be applied to input")
 }
 
 // Settings are the encoder settings for one launch.
@@ -370,7 +409,7 @@ func CameraArgs(j Job) []string {
 	if s.Composite != CompositeCPU && s.Backend.IsHardware() {
 		args = append(args, hwDecodeArgs(s)...)
 	}
-	args = append(args, RTSPInputBase...)
+	args = append(args, RTSPInput()...)
 	args = append(args, "-i", j.Camera)
 	args = append(args, g.inputs...)
 	ain, amap, stereo := audioInputs(j, g.next)
@@ -449,7 +488,7 @@ func CompositorArgs(j Job, localURL string) []string {
 	if s.Composite != CompositeCPU && s.Backend.IsHardware() {
 		args = append(args, hwDecodeArgs(s)...)
 	}
-	args = append(args, RTSPInputBase...)
+	args = append(args, RTSPInput()...)
 	args = append(args, "-i", j.Camera)
 	args = append(args, g.inputs...)
 	args = append(args, "-filter_complex", g.chain+";"+final, "-map", "[vfinal]", "-map", "0:a?")
@@ -561,7 +600,7 @@ func ProbeArgs(j Job) []string {
 	if s.Composite != CompositeCPU {
 		args = append(args, hwDecodeArgs(s)...)
 	}
-	args = append(args, RTSPInputBase...)
+	args = append(args, RTSPInput()...)
 	args = append(args, "-i", j.Camera)
 	args = append(args, g.inputs...)
 	args = append(args, "-an", "-frames:v", "40", "-filter_complex", g.chain+";"+out, "-map", "[out]",

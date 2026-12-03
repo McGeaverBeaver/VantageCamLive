@@ -51,6 +51,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	_ = os.WriteFile(e.Files.Progress(), nil, 0o644)
 
 	e.log("--- 1. Checking Hardware Acceleration ---")
+	e.checkFFmpeg(ctx)
 	e.SelectEncoder(ctx, 0)
 
 	l := e.Layout.Sync()

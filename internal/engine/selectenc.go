@@ -15,6 +15,22 @@ func (e *Engine) runProbe(ctx context.Context, args []string, timeout time.Durat
 	return RunCapture(ctx, timeout, e.Cfg.FFmpeg, args...)
 }
 
+// checkFFmpeg finds out, once per start, which options this FFmpeg takes.
+// FFmpeg versions differ (the Docker image, a Windows install and a
+// Raspberry Pi all carry different ones), and a refused option stops the
+// encoder from starting at all.
+func (e *Engine) checkFFmpeg(ctx context.Context) {
+	out, err := e.runProbe(ctx, pipeline.InputQueueProbeArgs(), 20*time.Second)
+	rejected := pipeline.InputQueueRejected(out)
+	if err != nil && !rejected {
+		rejected = pipeline.InputQueueRejected(err.Error())
+	}
+	pipeline.SetInputQueue(!rejected)
+	if rejected {
+		e.log("[FFmpeg] this FFmpeg has no input queue option - leaving it out")
+	}
+}
+
 // encoderWorks test-encodes one second on a backend.
 func (e *Engine) encoderWorks(ctx context.Context, b pipeline.Backend) bool {
 	s := e.settings()
