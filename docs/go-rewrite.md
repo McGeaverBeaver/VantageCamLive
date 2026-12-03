@@ -48,10 +48,23 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 | `admin_api.py`, `audio_api.py` (serve `admin_ui.html` unchanged) | `internal/admin` (`audio.go` is the audio API), `webui.go` (page built into the binary; `/admin_ui.html` still wins when present) | Done: every route, same JSON (checked side by side against the Python server on one config folder), preview FFmpeg and MJPEG stream, bus stills, uploads, secrets. Still to do: CPU, memory and load figures on Windows (Linux reads `/proc`) |
 | `ha_bridge.py`, `mqtt_bridge.py`, `presence_rules.py`, `scene_schedule.py` | `internal/homeassistant`, `internal/mqtt`, `internal/presence`, `internal/schedule` | Done: same files (`scene_schedule.json`, `presence_rules.json`, `presence_runtime.json`, `ha_state.json`, `ha_status.json`), same MQTT topics, discovery and node id; HA websocket with REST polling fallback; all supervised inside `vantagecam run` |
 | Vertical 9:16 stream (`start.sh` "VERTICAL 9:16", `vertical_stream.py`, vertical relay in `relays.py`, two-room chat in `chat_game.py`) | `internal/pipeline`, `internal/engine`, `internal/relays`, `internal/secrets`, `internal/vertical` | Partly done: settings and status files, `youtube_vertical_key`, `/api/vertical`, snapshot `live_broadcasts`, main broadcast picked by our key's stream, two-room chat game. Still to do: the 9:16 encoder branch, vertical relay path and destination, watchdog keeping every live broadcast public ([issue #13](https://github.com/McGeaverBeaver/VantageCamLive/issues/13)) |
-| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `internal/winfw`, `internal/settings`, `internal/logfile`, `internal/setup`, `internal/admin/setup.go` + `setup.html`, `cmd/vantagecam` (`service`, `firewall`, `window`, `tray`), `installer/` | In progress: service (auto start, restarts itself, logs to `vantagecam.log`), firewall rule group, `settings.env`, app window (WebView2), tray, setup wizard at `/setup` (login, ONVIF camera search and stream lookup, brand templates, camera test with a snapshot, YouTube reachability, encoder speed test, network choice with firewall rules and UPnP port forward, place search for weather and sunrise, keys), failed-login lockout. Still to do: installer, Windows CI build |
+| Windows service, app window, firewall, setup wizard, installer | `internal/winsvc`, `internal/winfw`, `internal/settings`, `internal/logfile`, `internal/setup`, `internal/admin/setup.go` + `setup.html`, `cmd/vantagecam` (`service`, `firewall`, `window`, `tray`), `installer/`, `.github/workflows/windows-build.yml` | Built, not yet tried on a real PC: service (auto start, restarts itself, logs to `vantagecam.log`), firewall rule group, `settings.env`, app window (WebView2), tray, setup wizard at `/setup` (login, ONVIF camera search and stream lookup, brand templates, camera test with a snapshot, YouTube reachability, encoder speed test, network choice with firewall rules and UPnP port forward, place search for weather and sunrise, keys), failed-login lockout, Inno Setup installer (bundles FFmpeg, MediaMTX, WebView2 bootstrapper) built and install-tested on a Windows runner. Still to do: CPU/memory figures on Windows, HTTPS for the home-network/internet choices |
 | Docker image on the Go build | `Dockerfile` | Last step |
 
 ## Windows notes
+
+- Build: the `Windows installer` workflow builds `vantagecam.exe` (console:
+  CLI and service) and `vantagecam-app.exe` (same code, no console window:
+  app window and tray), adds FFmpeg (gyan.dev essentials), MediaMTX and the
+  WebView2 bootstrapper, runs Inno Setup (`installer/vantagecam.iss`), then
+  installs it on the runner, checks the service and the wizard answer, and
+  uninstalls. Pushes to main keep the installer as a workflow artifact; a
+  `v*` tag attaches it to that release.
+- Install: program in `C:\Program Files\VantageCam Live`, data in
+  `%ProgramData%\VantageCamLive` (kept on uninstall unless you say otherwise),
+  service "VantageCam Live", Start menu shortcuts for the app window and the
+  setup wizard, optional tray icon at sign-in. Upgrades stop the service, keep
+  the data and the firewall choice.
 
 - Settings: Docker reads environment variables; Windows reads the same names
   from `settings.env` in the data folder (the setup wizard writes it). A real

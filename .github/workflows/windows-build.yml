@@ -1,0 +1,168 @@
+name: Windows installer
+
+# Builds VantageCam Live for Windows (the Go version) and its installer:
+#   - pushes to main that touch the Go code or the installer: build, install
+#     it on the runner, check the service answers, uninstall. The installer is
+#     kept as a workflow artifact for 14 days (nothing is published).
+#   - v* tags: the same, then the installer is attached to that tag's GitHub
+#     release (created when missing).
+# Docker keeps running the Python version until the Go one is proven
+# (docs/go-rewrite.md); this workflow does not touch the image.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'admin_ui.html'
+      - 'internal/admin/setup.html'
+      - 'installer/**'
+      - 'cmd/vantagecam/winres/**'
+      - '.github/workflows/windows-build.yml'
+  workflow_dispatch:
+
+# CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
+# cancels the older one; tags never.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  MTX_VERSION: v1.15.0       # same MediaMTX as the Docker image
+  GO_WINRES_VERSION: v0.3.3
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+          else
+            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          # Windows file versions are four numbers.
+          num="$(echo "$v" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || echo 0.0.0)"
+          if [[ "$v" == *dev* ]]; then filever="${num}.${GITHUB_RUN_NUMBER}"; else filever="${num}.0"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "filever=$filever" >> "$GITHUB_OUTPUT"
+          echo "Version $v (file version $filever)"
+
+      - name: Icon, manifest and version resources
+        run: |
+          go install github.com/tc-hib/go-winres@${GO_WINRES_VERSION}
+          "$(go env GOPATH)/bin/go-winres" make --in cmd/vantagecam/winres/winres.json --out cmd/vantagecam/rsrc \
+            --arch amd64 --product-version "${{ steps.ver.outputs.filever }}" --file-version "${{ steps.ver.outputs.filever }}"
+
+      - name: Build
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist/licenses
+          ld="-s -w -X main.Version=${{ steps.ver.outputs.version }}"
+          go build -trimpath -ldflags "$ld" -o dist/vantagecam.exe ./cmd/vantagecam
+          # No console window for the app window and the tray icon.
+          go build -trimpath -ldflags "$ld -H=windowsgui" -o dist/vantagecam-app.exe ./cmd/vantagecam
+          ./dist/vantagecam.exe version
+
+      - name: FFmpeg (gyan.dev essentials build, newest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="$(gh api repos/GyanD/codexffmpeg/releases/latest --jq '.assets[] | select(.name | endswith("essentials_build.zip")) | .browser_download_url')"
+          echo "FFmpeg: $url"
+          curl -fsSL -o ffmpeg.zip "$url"
+          unzip -q ffmpeg.zip -d ffmpeg-src
+          dir="$(dirname "$(find ffmpeg-src -name ffmpeg.exe | head -1)")"
+          cp "$dir/ffmpeg.exe" "$dir/ffprobe.exe" dist/
+          cp "$(find ffmpeg-src -maxdepth 2 -name 'LICENSE*' | head -1)" dist/licenses/FFmpeg-LICENSE.txt
+          ./dist/ffmpeg.exe -hide_banner -encoders | grep -E "h264_(nvenc|qsv|amf)|libx264"
+
+      - name: MediaMTX
+        run: |
+          curl -fsSL -o mtx.zip "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION}_windows_amd64.zip"
+          unzip -q mtx.zip -d mtx
+          cp mtx/mediamtx.exe dist/
+          cp mtx/LICENSE dist/licenses/MediaMTX-LICENSE.txt
+
+      - name: WebView2 bootstrapper
+        run: curl -fsSL -o dist/MicrosoftEdgeWebview2Setup.exe "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc /Q "/DAppVersion=${{ steps.ver.outputs.version }}" installer\vantagecam.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist\*.exe | Format-Table Name, Length
+
+      # Install on the runner like a user would, check the service and the
+      # first-run wizard answer, then uninstall and check nothing is left.
+      - name: Install, check, uninstall
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\VantageCamLive-Setup-*.exe).FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=','/LOG=install.log' -Wait
+          Get-Service VantageCamLive | Format-List Name, Status, StartType
+          $ok = $false
+          for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+            try { $r = Invoke-WebRequest http://127.0.0.1:9999/api/health -UseBasicParsing -TimeoutSec 3; $ok = $r.StatusCode -eq 200 } catch { Start-Sleep 2 }
+          }
+          if (-not $ok) { Get-Content "$env:ProgramData\VantageCamLive\vantagecam.log" -Tail 80; throw "the admin page did not answer" }
+          $r = Invoke-WebRequest http://127.0.0.1:9999/ -UseBasicParsing -MaximumRedirection 0 -SkipHttpErrorCheck
+          if ($r.StatusCode -ne 302 -or $r.Headers.Location -ne '/setup') { throw "first start should open the setup wizard, got $($r.StatusCode)" }
+          $r = Invoke-WebRequest http://127.0.0.1:9999/setup -UseBasicParsing
+          if ($r.Content -notmatch 'VantageCam Live setup') { throw "setup page missing" }
+          & "$env:ProgramFiles\VantageCam Live\vantagecam.exe" firewall status
+          icacls "$env:ProgramData\VantageCamLive"
+          Get-Content "$env:ProgramData\VantageCamLive\vantagecam.log" -Tail 40
+          Start-Process "$env:ProgramFiles\VantageCam Live\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Get-Service VantageCamLive -ErrorAction SilentlyContinue) { throw "service still installed after uninstall" }
+          if (Get-NetFirewallRule -Group 'VantageCam Live' -ErrorAction SilentlyContinue) { throw "firewall rules left behind" }
+          "Install, service, wizard and uninstall all OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VantageCamLive-Setup-${{ steps.ver.outputs.version }}
+          path: dist/VantageCamLive-Setup-*.exe
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VantageCamLive-Setup-${{ needs.build.outputs.version }}
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+          gh release upload "$TAG" VantageCamLive-Setup-*.exe -R "$GITHUB_REPOSITORY" --clobber

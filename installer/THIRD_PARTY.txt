@@ -1,0 +1,33 @@
+VantageCam Live for Windows - third-party software
+==================================================
+
+VantageCam Live itself is released under the MIT License
+(VantageCamLive-LICENSE.txt in this folder).
+
+The installer also ships these programs, each under its own license. Their
+license texts are in this folder.
+
+FFmpeg (ffmpeg.exe, ffprobe.exe)
+  https://ffmpeg.org/ - Windows "essentials" build by Gyan Doshi
+  (https://www.gyan.dev/ffmpeg/builds/, mirrored at
+  https://github.com/GyanD/codexffmpeg). This build includes GPL components
+  (x264) and is distributed under the GNU GPL version 3. The source code of
+  FFmpeg and of every library in the build is available from the links above
+  and from https://ffmpeg.org/download.html.
+
+MediaMTX (mediamtx.exe)
+  https://github.com/bluenviron/mediamtx - MIT License.
+
+Microsoft Edge WebView2 Runtime
+  Installed from Microsoft's own installer when it is missing; it is
+  Microsoft software under Microsoft's license terms.
+
+Go libraries built into vantagecam.exe
+  golang.org/x/image, x/sys, x/net, x/sync, x/text  BSD 3-Clause
+  github.com/jchv/go-webview2, go-winloader         MIT
+  fyne.io/systray                                   Apache 2.0
+  github.com/eclipse/paho.mqtt.golang               Eclipse Public License 2.0 /
+                                                    Eclipse Distribution License 1.0
+  github.com/gorilla/websocket                      BSD 2-Clause
+  github.com/coder/websocket                        ISC
+  github.com/godbus/dbus                            BSD 2-Clause (not used on Windows)
