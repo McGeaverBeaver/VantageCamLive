@@ -38,7 +38,7 @@ permissions:
   contents: read
 
 env:
-  MTX_VERSION: v1.15.0       # same MediaMTX as the Docker image
+  MTX_VERSION: v1.22.1       # same MediaMTX as the Docker image
   FFMPEG_VERSION: '7.1.1'    # see the FFmpeg step before changing
   GO_WINRES_VERSION: v0.3.3
 

@@ -18,6 +18,11 @@ on:
       - 'internal/**'
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      extra_tag:
+        description: 'Also publish the amd64 image under this tag (e.g. security-2026-12); empty for none'
+        required: false
+        default: ''
 
 # CI rule (see CONTRIBUTING.md): a newer run for the same workflow and ref
 # cancels the older one still running, except on tags - every version tag
@@ -96,6 +101,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=
+            type=raw,value=${{ inputs.extra_tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.extra_tag != '' }}
 
       - name: Build and push Docker image (amd64)
         uses: docker/build-push-action@v5

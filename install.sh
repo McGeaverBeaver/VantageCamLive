@@ -27,7 +27,7 @@ SVC_USER="vantagecam"
 SERVICE="vantagecam"
 UNIT="/etc/systemd/system/${SERVICE}.service"
 WRAPPER="/usr/local/bin/vantagecam"
-MTX_VERSION="v1.15.0"   # same MediaMTX as the Docker image
+MTX_VERSION="v1.22.1"   # same MediaMTX as the Docker image
 
 PORT=""
 ASSUME_YES=0

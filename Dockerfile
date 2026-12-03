@@ -1,9 +1,9 @@
-FROM alpine:3.19
+FROM alpine:3.24
 
 # Build arguments
 ARG INCLUDE_INTEL=true
 ARG ARCH=amd64
-ARG MTX_VERSION=v1.15.0
+ARG MTX_VERSION=v1.22.1
 ARG VERSION=2.16.0
 
 # Image metadata
@@ -11,6 +11,10 @@ LABEL maintainer="McGeaverBeaver"
 LABEL version="${VERSION}"
 LABEL description="Automated 24/7 Live Stream Broadcaster with Weather, Smart Alerts & Self-Healing"
 LABEL org.opencontainers.image.source="https://github.com/McGeaverBeaver/VantageCamLive"
+
+# 0. Bring the base image's own packages (musl, busybox, ssl_client, ...) up
+# to the newest security fixes at build time
+RUN apk upgrade --no-cache
 
 # 1. Install base dependencies (including shadow/su-exec for PUID/PGID support)
 RUN apk add --no-cache \
@@ -47,7 +51,7 @@ ENV LIBVA_DRIVER_NAME=iHD
 # dependencies; ranges bound the rest for reproducible builds.
 RUN pip3 install --break-system-packages --no-cache-dir \
     "requests>=2.31,<3" \
-    "Pillow>=10.0,<13" \
+    "Pillow>=13.0,<14" \
     "env_canada==0.19.1" \
     "paho-mqtt>=1.6,<3" \
     "websockets>=12,<18"

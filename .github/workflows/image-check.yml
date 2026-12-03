@@ -1,0 +1,207 @@
+name: Image check
+
+# Started by hand (Actions > Image check > Run workflow) against a published
+# image tag. Two jobs, both read-only - nothing is pushed:
+#   * scan  - Trivy, HIGH/CRITICAL with a fix available, table in the run summary
+#   * smoke - starts the image with a test camera and a local RTMP sink (no GPU,
+#             no YouTube): versions, overlay renders (Pillow), the Python tests
+#             on the image's Python, MediaMTX mode, Direct-to-YouTube mode,
+#             the healthcheck, and the "We'll Be Right Back" fallback when the
+#             camera goes away.
+# VAAPI cannot be tested here (no iGPU on the runners); the encoder runs with
+# HARDWARE_ACCEL=false.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag to check (latest, a commit sha, security-2026-12, ...)'
+        default: latest
+        required: true
+
+# CI rule (see CONTRIBUTING.md); one group per tag so a "before" and an
+# "after" check can run side by side.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Pull image
+        id: img
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad tag: $TAG"; exit 1; }
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          docker pull -q "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Trivy (HIGH, CRITICAL, fixable only)
+        env:
+          REF: ${{ steps.img.outputs.ref }}
+        run: |
+          mkdir -p out
+          run_trivy() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/out:/out" \
+              -v trivy-cache:/root/.cache "$TRIVY_IMAGE" image --quiet \
+              --severity HIGH,CRITICAL --ignore-unfixed "$@" "$REF"
+          }
+          run_trivy --format json --output /out/trivy.json
+          run_trivy --format table | tee out/trivy.txt
+          {
+            echo "### Trivy: \`$REF\`"
+            echo
+            echo "| Target | Type | CRITICAL | HIGH |"
+            echo "|---|---|---|---|"
+            jq -r '.Results[] | [.Target, .Type,
+                     ([.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length),
+                     ([.Vulnerabilities[]? | select(.Severity=="HIGH")] | length)]
+                   | "| \(.[0]) | \(.[1]) | \(.[2]) | \(.[3]) |"' out/trivy.json
+            echo
+            echo "Total fixable: $(jq '[.Results[].Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' out/trivy.json) CRITICAL," \
+                 "$(jq '[.Results[].Vulnerabilities[]? | select(.Severity=="HIGH")] | length' out/trivy.json) HIGH"
+            echo
+            echo "Image size: $(docker image inspect -f '{{.Size}}' "$REF" | awk '{printf "%.0f MB", $1/1000000}')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trivy-${{ inputs.tag }}
+          path: out/
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull image
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad tag: $TAG"; exit 1; }
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull -q "ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          docker tag "ghcr.io/${GITHUB_REPOSITORY,,}:$TAG" vcl:test
+
+      - name: Versions
+        run: |
+          {
+            echo "### Versions in \`${{ inputs.tag }}\`"
+            echo '```'
+            docker run --rm --entrypoint sh vcl:test -c '
+              echo "Alpine  $(cat /etc/alpine-release)"
+              python3 --version
+              python3 -c "import PIL; print(\"Pillow\", PIL.__version__)"
+              ffmpeg -hide_banner -version | head -1
+              echo "MediaMTX $(timeout 3 /usr/local/bin/mediamtx /dev/null 2>&1 | grep -o "v[0-9][0-9.]*" | head -1)"
+              apk info -e intel-media-driver libva-utils 2>/dev/null | sed "s/^/apk: /"
+              ffmpeg -hide_banner -encoders 2>/dev/null | grep -o "h264_vaapi" | sed "s/^/encoder: /"
+              ffmpeg -hide_banner -filters 2>/dev/null | grep -oE "(overlay|xstack|scale|procamp)_vaapi" | sort -u | tr "\n" " "; echo'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Overlay renders and Python tests on the image's Python
+        run: |
+          mkdir -p renders
+          docker run --rm --entrypoint sh -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD:/src:ro" -v "$PWD/renders:/out" vcl:test -c \
+            'python3 /src/tests/image_smoke.py /out && cd /src && python3 -m unittest discover -s tests'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renders-${{ inputs.tag }}
+          path: renders/
+
+      - name: Test camera and RTMP sink
+        run: |
+          docker network create smoke
+          # The image's own MediaMTX with its stock config: RTSP :8554 for the
+          # test camera, RTMP :1935 as the stand-in for YouTube's ingest.
+          docker run -d --name cam --network smoke --entrypoint /usr/local/bin/mediamtx vcl:test /usr/local/bin/mediamtx.yml
+          sleep 2
+          docker run -d --name campub --network smoke --entrypoint ffmpeg vcl:test -hide_banner -loglevel error \
+            -re -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100 \
+            -c:v libx264 -preset ultrafast -tune zerolatency -g 60 -pix_fmt yuv420p -c:a aac \
+            -f rtsp -rtsp_transport tcp rtsp://cam:8554/cam
+          for i in $(seq 1 30); do
+            docker run --rm --network smoke --entrypoint ffprobe vcl:test -v error -rtsp_transport tcp \
+              -show_entries stream=codec_name -of csv=p=0 rtsp://cam:8554/cam && exit 0
+            sleep 2
+          done
+          docker logs cam; docker logs campub; exit 1
+
+      - name: MediaMTX mode (local RTSP output, no YouTube key)
+        run: |
+          docker run -d --name vcl-mtx --network smoke -e PUID=99 -e PGID=100 \
+            -e RTSP_SOURCE=rtsp://cam:8554/cam -e ENABLE_LOCAL_STREAM=true \
+            -e ADMIN_USER=cam_admin -e ADMIN_PASS=smoke-test-pass \
+            -e HARDWARE_ACCEL=false -e YOUTUBE_WIDTH=1280 -e YOUTUBE_HEIGHT=720 \
+            -e WEATHER_LAT=44.4 -e WEATHER_LON=-79.4 vcl:test
+          ok=""
+          for i in $(seq 1 45); do
+            if docker run --rm --network smoke --entrypoint ffprobe vcl:test -v error -rtsp_transport tcp \
+                 -show_entries stream=codec_name,width,height -of csv=p=0 \
+                 rtsp://cam_admin:smoke-test-pass@vcl-mtx:8554/live; then ok=1; break; fi
+            sleep 4
+          done
+          echo "--- container log ---"; docker logs vcl-mtx 2>&1 | tail -80
+          echo "--- healthcheck ---"; docker exec vcl-mtx /health/check.sh
+          # A config MediaMTX refuses ends in "ERR: <reason>" and the process exits
+          if docker logs vcl-mtx 2>&1 | grep -E '\[MediaMTX\].*(ERR: |unknown field|json:)'; then
+            echo "MediaMTX reported a config or runtime error"; exit 1
+          fi
+          [ -n "$ok" ] || { echo "local RTSP output never came up"; exit 1; }
+          docker rm -f vcl-mtx
+
+      - name: Direct-to-YouTube mode (fake key, local RTMP sink)
+        run: |
+          docker run -d --name vcl-yt --network smoke -e PUID=99 -e PGID=100 \
+            -e RTSP_SOURCE=rtsp://cam:8554/cam -e YOUTUBE_KEY=smoke-test-key \
+            -e YOUTUBE_URL=rtmp://cam:1935/live2 \
+            -e HARDWARE_ACCEL=false -e YOUTUBE_WIDTH=1280 -e YOUTUBE_HEIGHT=720 -e YOUTUBE_BITRATE=2500k \
+            -e WEATHER_LAT=44.4 -e WEATHER_LON=-79.4 vcl:test
+          ok=""
+          for i in $(seq 1 45); do
+            if docker run --rm --network smoke --entrypoint ffprobe vcl:test -v error -rtsp_transport tcp \
+                 -show_entries stream=codec_name,width,height -of csv=p=0 \
+                 rtsp://cam:8554/live2/smoke-test-key; then ok=1; break; fi
+            sleep 4
+          done
+          [ -n "$ok" ] || { docker logs vcl-yt 2>&1 | tail -80; echo "nothing reached the RTMP sink"; exit 1; }
+          sleep 20
+          echo "--- healthcheck ---"; docker exec vcl-yt /health/check.sh
+
+      - name: Fallback when the camera goes away
+        run: |
+          docker rm -f campub
+          mode=""
+          for i in $(seq 1 60); do
+            mode="$(docker exec vcl-yt cat /config/stream_mode 2>/dev/null || true)"
+            [ "$mode" = "fallback" ] && break
+            sleep 3
+          done
+          echo "stream_mode: $mode"
+          docker logs vcl-yt 2>&1 | grep -iE 'fallback|right back' | tail -10
+          [ "$mode" = "fallback" ] || { docker logs vcl-yt 2>&1 | tail -80; exit 1; }
+          sleep 15
+          docker run --rm --network smoke --entrypoint ffprobe vcl:test -v error -rtsp_transport tcp \
+            -show_entries stream=codec_name,width,height -of csv=p=0 rtsp://cam:8554/live2/smoke-test-key
+          docker exec vcl-yt /health/check.sh
+          echo "--- container log ---"; docker logs vcl-yt 2>&1 | tail -60
+
+      - name: Logs on failure
+        if: failure()
+        run: for c in vcl-mtx vcl-yt cam campub; do echo "=== $c"; docker logs "$c" 2>&1 | tail -150; done
