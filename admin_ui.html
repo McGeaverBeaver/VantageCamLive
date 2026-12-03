@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>VantageCam Admin</title>
 <style>
   :root {
@@ -27,8 +27,7 @@
   }
   .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; white-space: nowrap; }
   .brand span { color: var(--accent); }
-  #menuBtn { display: none; background: none; border: none; color: var(--text); font-size: 20px; cursor: pointer; padding: 4px 8px; }
-  .pills { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; flex: 1; }
+  .pills { text-decoration: none; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; flex: 1; }
   .pills::-webkit-scrollbar { display: none; }
   .pill {
     padding: 3px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
@@ -55,7 +54,10 @@
   .nav-item .ico { width: 18px; text-align: center; flex: none; }
   .nav-item .dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--red); display: none; }
   .nav-item.alert .dot { display: block; }
-  .nav-sep { margin: 10px 12px 4px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #576069; }
+  .nav-sep { display: flex; align-items: center; gap: 10px; margin: 14px 12px 3px; font-size: 10.5px; letter-spacing: .08em;
+             text-transform: uppercase; color: #6e7781; font-weight: 600; }
+  .nav-sep .ico { width: 18px; text-align: center; font-size: 13px; letter-spacing: 0; }
+  .nav-item:not(.top) { padding-left: 40px; }
   #navFooter { margin-top: auto; padding: 10px 12px; font-size: 11px; color: #576069; border-top: 1px solid var(--border); }
 
   /* ---------- main ---------- */
@@ -143,7 +145,7 @@
   .bus.pvw { border-color: var(--green); }
   .bus-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px;
               background: var(--panel2); border-bottom: 1px solid var(--border); }
-  .bus-tag { font-size: 11px; font-weight: 800; letter-spacing: .1em; padding: 2px 8px;
+  .bus-tag { white-space: nowrap; font-size: 11px; font-weight: 800; letter-spacing: .1em; padding: 2px 8px;
              border-radius: 4px; color: #fff; }
   .bus.pgm .bus-tag { background: var(--red); }
   .bus.pvw .bus-tag { background: var(--green); color: #06240f; }
@@ -333,7 +335,7 @@
   .upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 
   /* lake facts */
-  .lf-form { display: grid; gap: 12px 18px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 14px; align-items: end; }
+  .lf-form { display: grid; gap: 12px 18px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 14px; align-items: start; }
   .lf-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; }
   .lf-form label .muted { font-weight: 400; }
   .lf-form input[type=text], .lf-form input[type=password], .lf-form input[type=number] {
@@ -427,59 +429,140 @@
     pointer-events: none; z-index: 50; max-width: 90vw; }
   #toast.show { opacity: 1; }
   .muted { color: var(--muted); font-size: 12px; }
-  #scrim { display: none; position: fixed; inset: var(--header) 0 0 0; background: rgba(0,0,0,.55); z-index: 19; }
 
+
+  /* ---------- sub-pages, save bars, quick switch ---------- */
+  #tabbar { display: none; }
+  #subtabs { display: none; }
+  #subtabs .dot, .tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); display: none; }
+  #subtabs button.alert .dot, .tab.alert .dot { display: inline-block; }
+  .savebar { position: sticky; bottom: 0; z-index: 6; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+             margin: 0 -4px 8px; padding: 10px 14px; background: rgba(22,27,34,.96); backdrop-filter: blur(6px);
+             border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 -6px 18px rgba(0,0,0,.35); }
+  .quick-switch { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .quick-switch a { text-decoration: none; }
+  .jump { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: -4px 0 14px; padding-bottom: 2px; }
+  .jump::-webkit-scrollbar { display: none; }
+  .jump button { white-space: nowrap; border-radius: 999px; font-size: 12.5px; padding: 5px 12px; }
+  .view-head p { max-width: 760px; }
+  a { color: var(--accent); }
+
+  /* ---------- tablet & phone ---------- */
   @media (max-width: 860px) {
-    :root { --sidebar: 0px; }
-    #menuBtn { display: block; }
-    nav#sidebar { width: 232px; transform: translateX(-100%); transition: transform .2s; }
-    body.nav-open nav#sidebar { transform: translateX(0); }
-    body.nav-open #scrim { display: block; }
-    main { left: 0; padding: 14px; }
-    .brand { font-size: 14px; }
+    :root { --sidebar: 0px; --header: 50px; --tabbar: 62px; }
+    nav#sidebar { display: none; }
+    header { padding: 0 12px; gap: 8px; }
+    .brand span { display: none; }
+    #pillMode, #pillAudio { display: none; }
+    main { left: 0; padding: 0 12px 16px; bottom: calc(var(--tabbar) + env(safe-area-inset-bottom)); }
+    #tabbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+              height: calc(var(--tabbar) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+              background: var(--panel); border-top: 1px solid var(--border); }
+    .tab { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+           background: none; border: none; border-radius: 0; color: var(--muted); font-size: 11px; padding: 6px 0; position: relative; }
+    .tab .tico { font-size: 20px; line-height: 1; filter: grayscale(.6); opacity: .8; }
+    .tab.active { color: var(--accent); font-weight: 600; background: none; border: none; box-shadow: inset 0 2px 0 var(--accent); }
+    .tab.active .tico { filter: none; opacity: 1; }
+    .tab .dot { position: absolute; top: 8px; left: calc(50% + 10px); }
+    #subtabs:not(:empty) { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
+               position: sticky; top: 0; z-index: 8; margin: 0 -12px 12px; padding: 10px 12px;
+               background: rgba(13,17,23,.96); backdrop-filter: blur(6px); border-bottom: 1px solid var(--border); }
+    #subtabs::-webkit-scrollbar { display: none; }
+    #subtabs button { white-space: nowrap; border-radius: 999px; padding: 7px 14px; font-size: 13px; }
+    #subtabs button.on { background: rgba(88,166,255,.16); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .view { padding-top: 14px; }
+    #subtabs:not(:empty) + .view, #subtabs:not(:empty) ~ .view { padding-top: 0; }
+    .view-head { margin-bottom: 12px; display: block; }
+    .view-head h1 { font-size: 20px; }
+    .view-head p { margin-top: 2px; }
+    .panel-body { padding: 12px; }
+    .panel { scroll-margin-top: 64px; }
+    .panel-head { padding: 10px 12px; }
+    .panel-head h2 { flex: 1 1 auto; }
+    /* finger-sized controls; 16px inputs stop iOS zooming the page */
+    button { min-height: 38px; }
+    .seg button { min-height: 38px; }
+    input[type=text], input[type=password], input[type=number], input[type=date], input[type=time], select, textarea { font-size: 16px !important; min-height: 38px; }
+    .lf-form { grid-template-columns: 1fr; }
+    .scene-form, .prule-grid { grid-template-columns: 1fr; }
+    .prule-grid label.k { padding-top: 0; }
+    .prule-head input[type=text] { min-width: 0; flex: 1 1 100%; }
+    .rule { grid-template-columns: 1fr; }
+    .bcast-actions button.big { flex: 1 1 140px; }
+    .take-row button.take { flex: 1 1 100%; }
+    .quick-switch .seg { flex: 1 1 auto; }
+    .quick-switch .seg button { flex: 1; }
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .tile .val { font-size: 18px; }
+    .grid { grid-template-columns: 1fr; }
+    #toast { bottom: calc(var(--tabbar) + 14px + env(safe-area-inset-bottom)); }
+    #logView { height: 60vh; }
+    .layout-stage { flex-direction: column; }
+    #mobileWrap { flex-basis: auto; width: 150px; }
+    .savebar { margin: 0 -12px; border-radius: 0; border-left: none; border-right: none; }
+    .scene-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  }
+  @media (max-width: 420px) {
+    .pill { padding: 3px 8px; font-size: 11px; }
+    .scene-grid { grid-template-columns: 1fr 1fr; }
   }
 </style>
 </head>
 <body>
 
 <header>
-  <button id="menuBtn" aria-label="Menu">&#9776;</button>
   <div class="brand">&#128249; VantageCam <span>Admin</span></div>
-  <div class="pills">
+  <a class="pills" href="#dashboard" title="Status - tap for Home">
     <span class="pill" id="pillOnAir">…</span>
     <span class="pill" id="pillStream">…</span>
-    <span class="pill" id="pillMode">…</span>
     <span class="pill" id="pillCamera">…</span>
+    <span class="pill" id="pillMode">…</span>
     <span class="pill" id="pillAudio">…</span>
-  </div>
-  <button id="btnRestart" class="danger" title="Restart the broadcast encoder">&#8635;</button>
+  </a>
 </header>
-
-<nav id="sidebar">
-  <button class="nav-item active" data-view="dashboard"><span class="ico">&#128202;</span> Dashboard</button>
-  <div class="nav-sep">Production</div>
-  <button class="nav-item" data-view="broadcast"><span class="ico">&#127909;</span> Broadcast</button>
-  <button class="nav-item" data-view="layout"><span class="ico">&#128207;</span> Overlay Layout</button>
-  <button class="nav-item" data-view="sponsors"><span class="ico">&#128226;</span> Sponsors</button>
-  <button class="nav-item" data-view="schedule"><span class="ico">&#128197;</span> Schedule &amp; Airtime</button>
-  <button class="nav-item" data-view="homeassistant"><span class="ico">&#127968;</span> Home Assistant</button>
-  <button class="nav-item" data-view="weather"><span class="ico">&#127780;</span> Weather &amp; Alerts</button>
-  <button class="nav-item" data-view="facts"><span class="ico">&#127754;</span> Lake Facts &amp; Trivia</button>
-  <button class="nav-item" data-view="audio"><span class="ico">&#128266;</span> Audio</button>
-  <div class="nav-sep">System</div>
-  <button class="nav-item" data-view="diagnostics"><span class="ico">&#129514;</span> Diagnostics<span class="dot"></span></button>
-  <button class="nav-item" data-view="logs"><span class="ico">&#128220;</span> Logs</button>
-  <button class="nav-item" data-view="settings"><span class="ico">&#9881;</span> Settings</button>
-  <div id="navFooter">VantageCam Live</div>
-</nav>
-<div id="scrim"></div>
-
+<nav id="sidebar"></nav>
+<nav id="tabbar"></nav>
 <main>
-  <!-- ============ DASHBOARD ============ -->
+  <div id="subtabs"></div>
   <section class="view active" id="view-dashboard">
-    <div class="view-head"><h1>Dashboard</h1><p>Live preview, broadcast controls and health in one place.</p></div>
+    <div class="view-head"><h1>Home</h1><p>What viewers see, and the controls you need most.</p></div>
+    <div class="onair-banner" id="onAirBanner">
+      <div class="oa-dot" id="oaDot"></div>
+      <div class="oa-text">
+        <div class="oa-head" id="oaHead">&hellip;</div>
+        <div class="oa-sub" id="oaSub"></div>
+      </div>
+    </div>
     <div id="alertZone"></div>
-
+    <!-- BROADCAST CONTROL -->
+    <div class="panel">
+        <div class="panel-head"><h2>&#128225; Broadcast to YouTube</h2><span class="spacer"></span>
+          <span class="pill" id="pillBroadcast">…</span></div>
+        <div class="panel-body">
+          <div class="bcast-actions">
+            <button id="btnStreamStart" class="primary big">&#9654; Start Broadcast</button>
+            <button id="btnStreamStop" class="danger big">&#9632; Stop Broadcast</button>
+            <button id="btnStreamRestart">&#8635; Restart</button>
+          </div>
+          <div class="quick-switch">
+            <span class="muted">Viewers see</span>
+            <div class="seg" id="homeSwitch">
+              <button id="homeLive">&#128247; Camera</button>
+              <button id="homeAway">&#9208; Away card</button>
+            </div>
+            <a href="#broadcast" class="muted">more scenes &rsaquo;</a>
+          </div>
+          <div id="youtubeBox" class="yt-box"></div>
+          <div id="privacyRow" class="privacy-row" style="display:none">
+            <label>Visibility</label>
+            <div class="seg" id="privacySeg">
+              <button data-privacy="public">&#127758; Public</button>
+              <button data-privacy="unlisted">&#128279; Unlisted</button>
+              <button data-privacy="private">&#128274; Private</button>
+            </div>
+          </div>
+        </div>
+    </div>
     <div class="dash-top">
       <!-- PREVIEW -->
       <div class="panel" style="margin-bottom:0">
@@ -523,41 +606,6 @@
         </div>
       </div>
     </div>
-
-    <!-- BROADCAST CONTROL -->
-    <div class="panel">
-        <div class="panel-head"><h2>&#128225; Broadcast Control</h2><span class="spacer"></span>
-          <span class="pill" id="pillBroadcast">…</span></div>
-        <div class="panel-body">
-          <div class="bcast-actions">
-            <button id="btnStreamStart" class="primary big">&#9654; Start Broadcast</button>
-            <button id="btnStreamStop" class="danger big">&#9632; Stop Broadcast</button>
-            <button id="btnStreamRestart">&#8635; Restart</button>
-          </div>
-          <div id="youtubeBox" class="yt-box"></div>
-          <div id="privacyRow" class="privacy-row" style="display:none">
-            <label>Visibility</label>
-            <div class="seg" id="privacySeg">
-              <button data-privacy="public">&#127758; Public</button>
-              <button data-privacy="unlisted">&#128279; Unlisted</button>
-              <button data-privacy="private">&#128274; Private</button>
-            </div>
-          </div>
-          <table class="kv" id="tblStream" style="margin-top:14px"></table>
-        </div>
-    </div>
-
-    <div class="tiles" id="statTiles"></div>
-
-    <div class="grid">
-      <div class="panel"><div class="panel-head"><h2>&#128247; Camera</h2></div>
-        <div class="panel-body"><table class="kv" id="tblCamera"></table></div></div>
-      <div class="panel"><div class="panel-head"><h2>&#128737; Watchdog</h2></div>
-        <div class="panel-body"><table class="kv" id="tblWatchdog"></table></div></div>
-      <div class="panel"><div class="panel-head"><h2>&#128421; System</h2></div>
-        <div class="panel-body"><table class="kv" id="tblSystem"></table></div></div>
-    </div>
-
     <div class="panel">
       <div class="panel-head"><h2>&#128220; Recent Events</h2>
         <span class="muted">what the stream has been doing</span>
@@ -568,65 +616,24 @@
     </div>
   </section>
 
-  <!-- ============ BROADCAST ============ -->
   <section class="view" id="view-broadcast">
-    <div class="view-head"><h1>Broadcast</h1>
-      <p>Program is what viewers see right now. Preview is what a take would put there.
-         Switching does not restart the encoder, so YouTube never sees a disconnect.</p></div>
-
-    <div class="onair-banner" id="onAirBanner">
-      <div class="oa-dot" id="oaDot"></div>
-      <div class="oa-text">
-        <div class="oa-head" id="oaHead">&hellip;</div>
-        <div class="oa-sub" id="oaSub"></div>
-      </div>
-    </div>
-
-    <div class="panel" id="vsPanel">
-      <div class="panel-head"><h2>&#128241; Vertical Stream (9:16)</h2><span class="spacer"></span>
-        <span class="pill" id="vsPill">&hellip;</span>
-        <span class="pill warn" id="vsDirty" style="display:none">UNSAVED</span>
-        <button id="btnVsSave">&#128190; Save</button>
-        <button id="btnVsApply" class="primary">&#128190; Save &amp; Apply to Stream</button></div>
-      <div class="panel-body">
-        <div class="sched-master" id="vsMaster">
-          <label class="sw"><input type="checkbox" id="vsEnabled"><i></i></label>
-          <div><div style="font-weight:700">Send a second, vertical broadcast alongside the 16:9 one</div>
-            <div class="muted">The centre 9:16 of the picture (the layout editor's mobile crop guide, overlays included) goes to its own
-              YouTube broadcast with its own stream key. The 16:9 stream is not affected if the vertical one drops.</div></div>
-        </div>
-        <div class="lf-form">
-          <label>Vertical RTMP URL <span class="muted">(server, without the key)</span>
-            <input type="text" id="vsUrl" maxlength="300" placeholder="rtmp://a.rtmp.youtube.com/live2"></label>
-          <label>Vertical stream key <span class="muted" id="vsKeyState"></span>
-            <span class="lf-inline"><input type="password" id="vsKey" autocomplete="off" placeholder="paste a new key to replace">
-            <button id="btnVsKey">Save key</button></span>
-            <span class="muted">Create a second stream key in YouTube Studio for the vertical broadcast. Stored like your other secrets, never shown again.</span></label>
-          <label>Output resolution
-            <select id="vsRes"><option value="1080x1920">1080x1920 (scaled up, recommended)</option>
-              <option value="810x1440">810x1440 (native crop, no scaling)</option></select></label>
-          <label>Video bitrate <span class="muted">(kbps, the cap for this stream)</span><input type="number" id="vsBitrate" min="1000" max="20000" step="500"></label>
-        </div>
-        <table class="kv" id="vsInfo" style="margin-top:12px"></table>
-      </div>
-    </div>
-
+    <div class="view-head"><h1>Scenes &amp; switching</h1><p>Pick what goes up next, check it, then put it on air. Switching never interrupts the stream.</p></div>
     <div class="panel">
-      <div class="panel-head"><h2>&#127909; Program &amp; Preview</h2>
+      <div class="panel-head"><h2>&#127909; On air now &amp; up next</h2>
         <span class="spacer"></span>
         <button id="btnBusRefresh">&#8635;</button>
       </div>
       <div class="panel-body">
         <div class="buses">
           <div class="bus pgm">
-            <div class="bus-head"><span class="bus-tag">PROGRAM</span>
+            <div class="bus-head"><span class="bus-tag">ON AIR</span>
               <span class="bus-what" id="pgmWhat">&hellip;</span></div>
             <img class="bus-img" id="pgmImg" alt="">
             <div class="bus-empty" id="pgmEmpty">No program image.</div>
             <div class="bus-msg" id="pgmMsg"></div>
           </div>
           <div class="bus pvw">
-            <div class="bus-head"><span class="bus-tag">PREVIEW</span>
+            <div class="bus-head"><span class="bus-tag">UP NEXT</span>
               <span class="bus-what" id="pvwWhat">&hellip;</span>
               <span class="spacer"></span>
               <select id="pvwPick" title="What to line up on the preview bus"></select></div>
@@ -644,46 +651,14 @@
         </div>
       </div>
     </div>
-
     <div class="panel">
       <div class="panel-head"><h2>&#127916; Scenes</h2>
-        <span class="muted">click a card to line it up on Preview</span>
+        <span class="muted">tap a card to put it up next, then press the big button</span>
         <span class="spacer"></span>
         <button id="btnSceneNew" class="primary">+ New scene</button>
       </div>
       <div class="panel-body"><div class="scene-grid" id="sceneGrid"></div></div>
     </div>
-
-    <div class="panel">
-      <div class="panel-head"><h2>&#128340; Schedule</h2>
-        <span class="muted">optional &mdash; switch a scene on air at a time or at sunrise/sunset</span>
-        <span class="spacer"></span>
-        <button id="btnRuleAdd">+ Add rule</button>
-        <button id="btnSchedSave" class="primary">&#128190; Save</button>
-      </div>
-      <div class="panel-body">
-        <div class="sched-master" id="schedMaster">
-          <label class="sw"><input type="checkbox" id="schedEnabled"><i></i></label>
-          <div>
-            <div style="font-weight:700" id="schedStateLabel">Schedule is off</div>
-            <div class="muted" id="schedNext">Nothing runs automatically. Your manual takes are the only thing on air.</div>
-          </div>
-          <span class="spacer"></span>
-          <label class="muted" title="After a container restart, put the air back where the schedule says it should be">
-            <input type="checkbox" id="schedApplyOnStart"> restore state after a restart</label>
-        </div>
-        <div class="sched-body off" id="schedBody" style="margin-top:14px">
-          <div id="ruleList"></div>
-          <p class="muted" style="margin:10px 0 0">
-            Rules fire once, at their moment. Taking something to air by hand afterwards is never
-            overridden &mdash; the schedule waits for its next moment. Sunrise and sunset come from
-            your <code>WEATHER_LAT</code>/<code>WEATHER_LON</code>; if the lookup fails the last
-            known times are used rather than skipping the rule.
-          </p>
-        </div>
-      </div>
-    </div>
-
     <div class="panel" id="sceneEditorPanel" style="display:none">
       <div class="panel-head"><h2>&#9999; Edit scene</h2>
         <span class="muted" id="sceneEditId"></span>
@@ -727,119 +702,37 @@
     </div>
   </section>
 
-  <!-- ============ LAYOUT ============ -->
-  <section class="view" id="view-layout">
-    <div class="view-head"><h1>Overlay Layout</h1>
-      <p>Drag to move, drag the corner to resize. Coordinates are in the 2560&times;1440 canvas, so the
-         layout looks identical at 1080p, 1440p or 4K.</p></div>
+  <section class="view" id="view-automation">
+    <div class="view-head"><h1>Automatic switching</h1><p>Let VantageCam change the scene by itself, on a timetable or when people come and go.</p></div>
     <div class="panel">
-      <div class="panel-head">
-        <button id="btnLayoutReset">&#8635; Defaults</button>
-        <button id="btnLayoutSave">&#128190; Save</button>
-        <button id="btnLayoutApply" class="primary">&#128190; Save &amp; Apply to Stream</button>
-        <label class="muted" title="Shade what YouTube's vertical (phone) crop cuts off"><input type="checkbox" id="mobileGuideToggle" checked> mobile crop guide</label>
+      <div class="panel-head"><h2>&#128340; Timetable</h2>
+        <span class="muted">optional &mdash; switch a scene on air at a time or at sunrise/sunset</span>
         <span class="spacer"></span>
-        <span class="muted" id="layoutHint">Start the preview to position against the live picture</span>
+        <button id="btnRuleAdd">+ Add rule</button>
+        <button id="btnSchedSave" class="primary">&#128190; Save</button>
       </div>
       <div class="panel-body">
-        <div class="layout-stage">
-          <div id="layoutCanvas" class="show-mobile">
-            <img id="layoutBg" alt="">
-            <div class="mguide l"><span class="mlabel">cut off on phones</span></div>
-            <div class="mguide r"><span class="mlabel">cut off on phones</span></div>
-            <div id="layoutBgMsg">Start the Live Preview to position overlays against the real picture.</div>
+        <div class="sched-master" id="schedMaster">
+          <label class="sw"><input type="checkbox" id="schedEnabled"><i></i></label>
+          <div>
+            <div style="font-weight:700" id="schedStateLabel">Schedule is off</div>
+            <div class="muted" id="schedNext">Nothing runs automatically. Your manual takes are the only thing on air.</div>
           </div>
-          <div id="mobileWrap">
-            <h4>&#128241; Mobile / vertical (9:16)</h4>
-            <div id="mobilePreview"><div id="mobileInner"><img id="mobileBg" alt=""></div></div>
-            <p>What YouTube's "Auto crop" shows on phones: the centre 9:16 of the frame. Keep anything
-               important inside the undimmed middle of the canvas.</p>
-          </div>
+          <span class="spacer"></span>
+          <label class="muted" title="After a container restart, put the air back where the schedule says it should be">
+            <input type="checkbox" id="schedApplyOnStart"> restore state after a restart</label>
         </div>
-        <div class="layout-rows" id="layoutRows"></div>
-        <p class="muted" style="margin-top:10px">
-          Saving restarts the preview. <b>Save &amp; Apply</b> also restarts the broadcast encoder
-          (a few seconds of interruption) because FFmpeg fixes its filter graph at launch.
-        </p>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============ SPONSORS ============ -->
-  <section class="view" id="view-sponsors">
-    <div class="view-head"><h1>Sponsors</h1><p>Logos rotate automatically by slot and day/night mode.</p></div>
-    <div class="panel">
-      <div class="panel-head">
-        <div class="ad-tabs">
-          <button class="ad-tab active" data-slot="topleft" data-mode="DAY">TL &middot; Day</button>
-          <button class="ad-tab" data-slot="topleft" data-mode="NIGHT">TL &middot; Night</button>
-          <button class="ad-tab" data-slot="topright" data-mode="DAY">TR &middot; Day</button>
-          <button class="ad-tab" data-slot="topright" data-mode="NIGHT">TR &middot; Night</button>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="ad-grid" id="adGrid"></div>
-        <div class="upload-row">
-          <input type="file" id="adFile" accept=".png,.jpg,.jpeg,.webp">
-          <button id="btnAdUpload" class="primary">&#8679; Upload to <span id="uploadTargetLabel">TL &middot; Day</span></button>
-          <span class="muted">PNG / JPG / WebP &middot; max 15&nbsp;MB &middot; picked up on next rotation</span>
+        <div class="sched-body off" id="schedBody" style="margin-top:14px">
+          <div id="ruleList"></div>
+          <p class="muted" style="margin:10px 0 0">
+            Rules fire once, at their moment. Taking something to air by hand afterwards is never
+            overridden &mdash; the schedule waits for its next moment. Sunrise and sunset come from
+            your <code>WEATHER_LAT</code>/<code>WEATHER_LON</code>; if the lookup fails the last
+            known times are used rather than skipping the rule.
+          </p>
         </div>
       </div>
     </div>
-  </section>
-
-  <!-- ============ SPONSOR SCHEDULE + REPORT ============ -->
-  <section class="view" id="view-schedule">
-    <div class="view-head"><h1>Sponsor Schedule &amp; Airtime</h1>
-      <p>Give each logo a run window, and see exactly how much airtime it got.</p></div>
-    <div class="panel">
-      <div class="panel-head">
-        <h2>&#128197; Run windows &amp; airtime</h2>
-        <span class="spacer"></span>
-        <label class="muted">airtime window
-          <select id="reportDays">
-            <option value="7">7 days</option><option value="30" selected>30 days</option>
-            <option value="90">90 days</option></select></label>
-        <button id="btnSponsorRefresh">&#8635; Refresh</button>
-        <a id="csvLink" href="/api/sponsors/report.csv?days=30" download><button>&#11015; CSV</button></a>
-      </div>
-      <div class="panel-body">
-        <div id="dayNight" class="daynight"></div>
-        <div id="scheduleRows"><span class="muted">Loading…</span></div>
-        <p class="muted" style="margin-top:10px">
-          Leave a date blank for "no limit". A logo outside its window, or switched off, is skipped by the
-          rotation entirely &mdash; the file stays on disk so next season you just change the dates.
-          Airtime is counted per rotation slot as it airs.
-        </p>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============ HOME ASSISTANT ============ -->
-  <section class="view" id="view-homeassistant">
-    <div class="view-head"><h1>Home Assistant</h1>
-      <p>VantageCam reads who is home from Home Assistant and acts on it here, without an automation on
-         the HA side. It also pushes its events into HA so you can notify on them.</p></div>
-
-    <div class="panel">
-      <div class="panel-head"><h2>&#128268; Connection</h2>
-        <span class="spacer"></span>
-        <span class="pill" id="haPill">&hellip;</span>
-        <button id="btnHaTest">Test connection</button>
-        <button id="btnHaRefresh">&#8635;</button></div>
-      <div class="panel-body">
-        <div id="haNotConfigured" style="display:none">
-          <p class="muted" style="margin-top:0">Not configured. Create a <b>long-lived access token</b> in Home
-            Assistant (your profile &rarr; Security), then set these on the container and restart:</p>
-          <div class="codebox">HA_URL=http://homeassistant.local:8123
-HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
-          <p class="muted">Optional: <code>HA_VERIFY_TLS=false</code> for a self-signed HTTPS certificate,
-            <code>HA_EVENTS=false</code> to stop pushing events into HA.</p>
-        </div>
-        <div class="ha-conn" id="haConn"></div>
-      </div>
-    </div>
-
     <div class="panel">
       <div class="panel-head"><h2>&#127968; Presence rules</h2>
         <span class="muted">who is home &rarr; what goes on air</span>
@@ -866,29 +759,48 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
         </div>
       </div>
     </div>
+  </section>
 
+  <section class="view" id="view-layout">
+    <div class="view-head"><h1>Overlay layout</h1><p>Drag a box to move it, drag its corner to resize. Positions work at any resolution.</p></div>
     <div class="panel">
-      <div class="panel-head"><h2>&#128276; Events into Home Assistant</h2></div>
-      <div class="panel-body">
-        <p class="muted" style="margin-top:0" id="haEventsIntro"></p>
-        <div class="codebox" id="haEventsExample">automation:
-  - alias: "VantageCam camera down"
-    trigger:
-      - platform: event
-        event_type: vantagecam_camera_down
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "VantageCam"
-          message: "{{ trigger.event.data.message }}"</div>
-        <p class="muted" id="haMqttNote"></p>
+      <div class="panel-head">
+        <label class="muted" title="Shade what YouTube's vertical (phone) crop cuts off"><input type="checkbox" id="mobileGuideToggle" checked> mobile crop guide</label>
+        <span class="spacer"></span>
+        <span class="muted" id="layoutHint">Start the preview to position against the live picture</span>
       </div>
+      <div class="panel-body">
+        <div class="layout-stage">
+          <div id="layoutCanvas" class="show-mobile">
+            <img id="layoutBg" alt="">
+            <div class="mguide l"><span class="mlabel">cut off on phones</span></div>
+            <div class="mguide r"><span class="mlabel">cut off on phones</span></div>
+            <div id="layoutBgMsg">Start the Live Preview to position overlays against the real picture.</div>
+          </div>
+          <div id="mobileWrap">
+            <h4>&#128241; Mobile / vertical (9:16)</h4>
+            <div id="mobilePreview"><div id="mobileInner"><img id="mobileBg" alt=""></div></div>
+            <p>What YouTube's "Auto crop" shows on phones: the centre 9:16 of the frame. Keep anything
+               important inside the undimmed middle of the canvas.</p>
+          </div>
+        </div>
+        <div class="layout-rows" id="layoutRows"></div>
+        <p class="muted" style="margin-top:10px">
+          Saving restarts the preview. <b>Save &amp; Apply</b> also restarts the broadcast encoder
+          (a few seconds of interruption) because FFmpeg fixes its filter graph at launch.
+        </p>
+      </div>
+    </div>
+    <div class="savebar">
+      <button id="btnLayoutReset">&#8635; Defaults</button>
+      <span class="spacer"></span>
+      <button id="btnLayoutSave">&#128190; Save</button>
+      <button id="btnLayoutApply" class="primary">&#128190; Save &amp; apply now</button>
     </div>
   </section>
 
-  <!-- ============ WEATHER ============ -->
   <section class="view" id="view-weather">
-    <div class="view-head"><h1>Weather &amp; Alerts</h1><p>Rendered overlay images, served straight from disk.</p></div>
+    <div class="view-head"><h1>Weather</h1><p>The weather and alert images on the stream.</p></div>
     <div class="panel">
       <div class="panel-head">
         <button id="btnWeatherRefresh">&#8635; Refresh Weather Now</button>
@@ -898,17 +810,56 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
     </div>
   </section>
 
-  <!-- ============ LAKE FACTS ============ -->
-  <section class="view" id="view-facts">
-    <div class="view-head"><h1>Lake Facts &amp; Trivia</h1>
-      <p>Fact-checked facts, legends and quizzes about your lake, written by Google Gemini with Google Search,
-         saved to a library and rotated on a card you can move and resize under Overlay Layout.</p></div>
+  <section class="view" id="view-sponsors">
+    <div class="view-head"><h1>Sponsors</h1><p>Upload logos for each corner, set when they run, and see how much airtime each one got.</p></div>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="ad-tabs">
+          <button class="ad-tab active" data-slot="topleft" data-mode="DAY">TL &middot; Day</button>
+          <button class="ad-tab" data-slot="topleft" data-mode="NIGHT">TL &middot; Night</button>
+          <button class="ad-tab" data-slot="topright" data-mode="DAY">TR &middot; Day</button>
+          <button class="ad-tab" data-slot="topright" data-mode="NIGHT">TR &middot; Night</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="ad-grid" id="adGrid"></div>
+        <div class="upload-row">
+          <input type="file" id="adFile" accept=".png,.jpg,.jpeg,.webp">
+          <button id="btnAdUpload" class="primary">&#8679; Upload to <span id="uploadTargetLabel">TL &middot; Day</span></button>
+          <span class="muted">PNG / JPG / WebP &middot; max 15&nbsp;MB &middot; picked up on next rotation</span>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>&#128197; Run windows &amp; airtime</h2>
+        <span class="spacer"></span>
+        <label class="muted">airtime window
+          <select id="reportDays">
+            <option value="7">7 days</option><option value="30" selected>30 days</option>
+            <option value="90">90 days</option></select></label>
+        <button id="btnSponsorRefresh">&#8635; Refresh</button>
+        <a id="csvLink" href="/api/sponsors/report.csv?days=30" download><button>&#11015; CSV</button></a>
+      </div>
+      <div class="panel-body">
+        <div id="dayNight" class="daynight"></div>
+        <div id="scheduleRows"><span class="muted">Loading…</span></div>
+        <p class="muted" style="margin-top:10px">
+          Leave a date blank for "no limit". A logo outside its window, or switched off, is skipped by the
+          rotation entirely &mdash; the file stays on disk so next season you just change the dates.
+          Airtime is counted per rotation slot as it airs.
+        </p>
+      </div>
+    </div>
+  </section>
 
+  <section class="view" id="view-facts">
+    <div class="view-head"><h1>Lake Facts &amp; Trivia</h1><p>Fact-checked facts and quizzes about your lake on a card. Move or resize it under Overlays &rsaquo; Layout.</p></div>
+    <div class="jump" id="lfJump"></div>
     <div class="panel">
       <div class="panel-head"><h2>&#127754; Setup</h2><span class="spacer"></span>
         <span class="pill" id="lfPill">&hellip;</span>
-        <span class="pill warn" id="lfDirty" style="display:none">UNSAVED</span>
-        <button id="btnLfSave" class="primary">&#128190; Save</button></div>
+</div>
       <div class="panel-body">
         <div class="sched-master">
           <label class="sw"><input type="checkbox" id="lfEnabled"><i></i></label>
@@ -1014,7 +965,7 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
           <label>Background opacity <span class="lf-inline"><input type="range" id="lfOpacity" min="0" max="100" step="5"><b id="lfOpacityVal"></b></span></label>
           <label class="lf-check"><input type="checkbox" id="lfSources"> Show the source website on each card</label>
         </div>
-        <p class="muted" style="margin:10px 0 0">Position and size are set under <a href="#layout">Overlay Layout</a>. The card is drawn
+        <p class="muted" style="margin:10px 0 0">Position and size are set under <a href="#layout">Overlays &rsaquo; Layout</a>. The card is drawn
           at exactly the size of its box, so text stays sharp and re-flows for wide or tall boxes.</p>
       </div>
     </div>
@@ -1034,11 +985,63 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
         <table class="kv lf-days" id="lfDays"></table>
       </div>
     </div>
+    <div class="savebar">
+      <span class="pill warn" id="lfDirty" style="display:none">UNSAVED</span>
+      <span class="muted">One Save covers every section on this page.</span>
+      <span class="spacer"></span>
+      <button id="btnLfSave" class="primary">&#128190; Save</button>
+    </div>
   </section>
 
-  <!-- ============ AUDIO ============ -->
+  <section class="view" id="view-stream">
+    <div class="view-head"><h1>YouTube stream</h1><p>How the main stream is being sent.</p></div>
+    <div class="panel">
+      <div class="panel-head"><h2>&#128225; Main 16:9 stream</h2></div>
+      <div class="panel-body">
+        <p class="muted" style="margin:0 0 10px">Start, stop and visibility live on <a href="#dashboard">Home</a>. The stream key and YouTube sign-in are under <a href="#settings">System &rsaquo; Settings</a>.</p>
+        <table class="kv" id="tblStream"></table>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="view-vertical">
+    <div class="view-head"><h1>Vertical 9:16 stream</h1><p>An optional second stream for phones (YouTube Shorts style), sent alongside the main one.</p></div>
+    <div class="panel" id="vsPanel">
+      <div class="panel-head"><h2>&#128241; Vertical Stream (9:16)</h2><span class="spacer"></span>
+        <span class="pill" id="vsPill">&hellip;</span>
+</div>
+      <div class="panel-body">
+        <div class="sched-master" id="vsMaster">
+          <label class="sw"><input type="checkbox" id="vsEnabled"><i></i></label>
+          <div><div style="font-weight:700">Send a second, vertical broadcast alongside the 16:9 one</div>
+            <div class="muted">The centre 9:16 of the picture (the layout editor's mobile crop guide, overlays included) goes to its own
+              YouTube broadcast with its own stream key. The 16:9 stream is not affected if the vertical one drops.</div></div>
+        </div>
+        <div class="lf-form">
+          <label>Vertical RTMP URL <span class="muted">(server, without the key)</span>
+            <input type="text" id="vsUrl" maxlength="300" placeholder="rtmp://a.rtmp.youtube.com/live2"></label>
+          <label>Vertical stream key <span class="muted" id="vsKeyState"></span>
+            <span class="lf-inline"><input type="password" id="vsKey" autocomplete="off" placeholder="paste a new key to replace">
+            <button id="btnVsKey">Save key</button></span>
+            <span class="muted">Create a second stream key in YouTube Studio for the vertical broadcast. Stored like your other secrets, never shown again.</span></label>
+          <label>Output resolution
+            <select id="vsRes"><option value="1080x1920">1080x1920 (scaled up, recommended)</option>
+              <option value="810x1440">810x1440 (native crop, no scaling)</option></select></label>
+          <label>Video bitrate <span class="muted">(kbps, the cap for this stream)</span><input type="number" id="vsBitrate" min="1000" max="20000" step="500"></label>
+        </div>
+        <table class="kv" id="vsInfo" style="margin-top:12px"></table>
+      </div>
+    </div>
+    <div class="savebar">
+      <span class="pill warn" id="vsDirty" style="display:none">UNSAVED</span>
+      <span class="spacer"></span>
+      <button id="btnVsSave">&#128190; Save</button>
+      <button id="btnVsApply" class="primary">&#128190; Save &amp; apply now</button>
+    </div>
+  </section>
+
   <section class="view" id="view-audio">
-    <div class="view-head"><h1>Audio</h1><p>Changing the mode restarts the encoder to re-map the audio track.</p></div>
+    <div class="view-head"><h1>Audio</h1><p>Choose what viewers hear. Changing it restarts the stream for a few seconds.</p></div>
     <div class="panel">
       <div class="panel-body">
         <table class="kv" id="tblAudio"></table>
@@ -1051,11 +1054,21 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
     </div>
   </section>
 
-  <!-- ============ DIAGNOSTICS ============ -->
+  <section class="view" id="view-health">
+    <div class="view-head"><h1>Health</h1><p>Camera, watchdog and computer at a glance.</p></div>
+    <div class="tiles" id="statTiles"></div>
+    <div class="grid">
+      <div class="panel"><div class="panel-head"><h2>&#128247; Camera</h2></div>
+        <div class="panel-body"><table class="kv" id="tblCamera"></table></div></div>
+      <div class="panel"><div class="panel-head"><h2>&#128737; Watchdog</h2></div>
+        <div class="panel-body"><table class="kv" id="tblWatchdog"></table></div></div>
+      <div class="panel"><div class="panel-head"><h2>&#128421; System</h2></div>
+        <div class="panel-body"><table class="kv" id="tblSystem"></table></div></div>
+    </div>
+  </section>
+
   <section class="view" id="view-diagnostics">
-    <div class="view-head"><h1>Diagnostics</h1>
-      <p>Checks the publishing path one layer at a time, so a blocked port, a broken TLS path and a
-         rejected stream key are told apart instead of all surfacing as "I/O error".</p></div>
+    <div class="view-head"><h1>Diagnostics</h1><p>Step-by-step checks for when the stream will not reach YouTube.</p></div>
     <div class="panel">
       <div class="panel-head">
         <button id="btnIngestCheck" class="primary">&#129517; Test Ingest Connection</button>
@@ -1072,9 +1085,8 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
     </div>
   </section>
 
-  <!-- ============ LOGS ============ -->
   <section class="view" id="view-logs">
-    <div class="view-head"><h1>Logs</h1><p>Stream keys and camera credentials are redacted automatically.</p></div>
+    <div class="view-head"><h1>Logs</h1><p>Stream keys and camera passwords are hidden automatically.</p></div>
     <div class="panel">
       <div class="panel-head">
         <select id="logName">
@@ -1089,9 +1101,47 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
     </div>
   </section>
 
-  <!-- ============ SETTINGS ============ -->
+  <section class="view" id="view-homeassistant">
+    <div class="view-head"><h1>Home Assistant</h1><p>Connect Home Assistant to switch scenes by who is home (set rules under On Air &rsaquo; Automatic) and to get alerts.</p></div>
+    <div class="panel">
+      <div class="panel-head"><h2>&#128268; Connection</h2>
+        <span class="spacer"></span>
+        <span class="pill" id="haPill">&hellip;</span>
+        <button id="btnHaTest">Test connection</button>
+        <button id="btnHaRefresh">&#8635;</button></div>
+      <div class="panel-body">
+        <div id="haNotConfigured" style="display:none">
+          <p class="muted" style="margin-top:0">Not configured. Create a <b>long-lived access token</b> in Home
+            Assistant (your profile &rarr; Security), then set these on the container and restart:</p>
+          <div class="codebox">HA_URL=http://homeassistant.local:8123
+HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
+          <p class="muted">Optional: <code>HA_VERIFY_TLS=false</code> for a self-signed HTTPS certificate,
+            <code>HA_EVENTS=false</code> to stop pushing events into HA.</p>
+        </div>
+        <div class="ha-conn" id="haConn"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>&#128276; Events into Home Assistant</h2></div>
+      <div class="panel-body">
+        <p class="muted" style="margin-top:0" id="haEventsIntro"></p>
+        <div class="codebox" id="haEventsExample">automation:
+  - alias: "VantageCam camera down"
+    trigger:
+      - platform: event
+        event_type: vantagecam_camera_down
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "VantageCam"
+          message: "{{ trigger.event.data.message }}"</div>
+        <p class="muted" id="haMqttNote"></p>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="view-settings">
-    <div class="view-head"><h1>Settings</h1><p>Effective configuration. Secrets are masked and can only be replaced here, never read back.</p></div>
+    <div class="view-head"><h1>Settings</h1><p>Keys and passwords (never shown again once saved) and the full configuration.</p></div>
     <div class="panel">
       <div class="panel-head"><h2>&#128273; Secrets</h2><span class="spacer"></span><span class="muted" id="secStore"></span></div>
       <div class="panel-body">
@@ -1146,14 +1196,55 @@ function kv(rows) { return rows.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</
 function kvHtml(rows) { return rows.map(([k,v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(""); }
 
 // ---------- navigation ----------
-const VIEWS = ["dashboard","broadcast","layout","sponsors","schedule","homeassistant","weather","facts","audio","diagnostics","logs","settings"];
+// Five sections, each with one or more pages. Desktop shows them all in the
+// sidebar; phones get a bottom tab bar per section and a tab strip per page.
+const SECTIONS = [
+  { id: "home", label: "Home", ico: "&#127968;", pages: [["dashboard", "Home"]] },
+  { id: "onair", label: "On Air", ico: "&#127916;", pages: [["broadcast", "Scenes"], ["automation", "Automatic"]] },
+  { id: "overlays", label: "Overlays", ico: "&#127912;", pages: [["layout", "Layout"], ["weather", "Weather"], ["sponsors", "Sponsors"], ["facts", "Lake Facts"]] },
+  { id: "streams", label: "Streams", ico: "&#128225;", pages: [["stream", "YouTube"], ["vertical", "Vertical 9:16"], ["audio", "Audio"]] },
+  { id: "system", label: "System", ico: "&#9881;", pages: [["health", "Health"], ["diagnostics", "Diagnostics"], ["logs", "Logs"], ["homeassistant", "Home Assistant"], ["settings", "Settings"]] },
+];
+const VIEWS = SECTIONS.flatMap(sec => sec.pages.map(pg => pg[0]));
+// Old bookmarks keep working
+const VIEW_ALIASES = { schedule: "sponsors" };
+const sectionOf = v => SECTIONS.find(sec => sec.pages.some(pg => pg[0] === v));
+const lastPage = {};
+(function buildNav() {
+  $("sidebar").innerHTML = SECTIONS.map(sec => sec.pages.length === 1
+    ? `<button class="nav-item top" data-view="${sec.pages[0][0]}"><span class="ico">${sec.ico}</span> ${sec.label}<span class="dot"></span></button>`
+    : `<div class="nav-sep"><span class="ico">${sec.ico}</span> ${sec.label}</div>` +
+      sec.pages.map(pg => `<button class="nav-item" data-view="${pg[0]}">${pg[1]}<span class="dot"></span></button>`).join("")
+  ).join("") + '<div id="navFooter">VantageCam Live</div>';
+  $("tabbar").innerHTML = SECTIONS.map(sec =>
+    `<button class="tab" data-section="${sec.id}"><span class="tico">${sec.ico}</span><span>${sec.label}</span><span class="dot"></span></button>`).join("");
+  document.querySelectorAll("#sidebar .nav-item").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
+  document.querySelectorAll("#tabbar .tab").forEach(b => b.addEventListener("click", () => {
+    const sec = SECTIONS.find(x => x.id === b.dataset.section);
+    showView(lastPage[sec.id] || sec.pages[0][0]);
+  }));
+})();
+function setDiagAlert(on) {
+  document.querySelectorAll('[data-view="diagnostics"], #tabbar [data-section="system"]')
+    .forEach(el => el.classList.toggle("alert", on));
+}
 function showView(name) {
+  name = VIEW_ALIASES[name] || name;
   if (!VIEWS.includes(name)) name = "dashboard";
+  const sec = sectionOf(name);
+  lastPage[sec.id] = name;
   VIEWS.forEach(v => $("view-"+v).classList.toggle("active", v === name));
-  document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
-  document.body.classList.remove("nav-open");
+  document.querySelectorAll("#sidebar .nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+  document.querySelectorAll("#tabbar .tab").forEach(b => b.classList.toggle("active", b.dataset.section === sec.id));
+  const st = $("subtabs");
+  st.innerHTML = sec.pages.length < 2 ? "" : sec.pages.map(pg =>
+    `<button data-view="${pg[0]}" class="${pg[0] === name ? "on" : ""}">${pg[1]}${pg[0] === "diagnostics" ? '<span class="dot"></span>' : ""}</button>`).join("");
+  st.querySelectorAll("button").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
+  const onBtn = st.querySelector("button.on");
+  if (onBtn) st.scrollLeft = Math.max(0, onBtn.offsetLeft - 12);
+  const diagOn = document.querySelector('#sidebar [data-view="diagnostics"]').classList.contains("alert");
+  setDiagAlert(diagOn);
   if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
-  $("main") && ($("main").scrollTop = 0);
   document.querySelector("main").scrollTop = 0;
   lazyLoad(name);
 }
@@ -1163,19 +1254,19 @@ function lazyLoad(name) {
     return;
   }
   loaded[name] = true;
-  if (name === "broadcast") { loadScenes(); loadVertical(); }
+  if (name === "broadcast") loadScenes();
+  else if (name === "automation") { loadScenes(); loadHA(); }
+  else if (name === "vertical") loadVertical();
   else if (name === "homeassistant") loadHA();
-  else if (name === "sponsors") loadAds();
-  else if (name === "schedule") loadSchedule();
+  else if (name === "sponsors") { loadAds(); loadSchedule(); }
   else if (name === "weather") loadOverlays();
   else if (name === "facts") loadFacts();
+  else if (name === "health") loadMetrics();
   else if (name === "logs") loadLog();
   else if (name === "settings") loadConfig();
   else if (name === "layout") loadLayout();
 }
-document.querySelectorAll(".nav-item").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
-$("menuBtn").addEventListener("click", () => document.body.classList.toggle("nav-open"));
-$("scrim").addEventListener("click", () => document.body.classList.remove("nav-open"));
+const viewOpen = v => $("view-" + v).classList.contains("active");
 window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
 
 // ---------- status ----------
@@ -1192,6 +1283,9 @@ function renderStatus(s) {
   const st = s.stream, cam = s.camera, aud = s.audio, wd = s.watchdog, sys = s.system, pv = s.preview;
   renderDayNight(s.day_night);
   renderOnAirPill(s.program, s.stream);
+  // Status polls faster than scenes; keep the scene state's on-air source in
+  // step so Home's banner and Camera/Away switch are right without the stills.
+  if (sceneState && s.program && s.program.program) sceneState.program = s.program.program;
   renderYouTubeOutput(s.youtube);
   renderBuses({ images: false });   // keep labels/captions/banner in step with status
 
@@ -1226,7 +1320,7 @@ function renderStatus(s) {
       <b>Broadcast is stopped.</b>
       <p>You stopped publishing from this dashboard. Nothing is being sent to YouTube, and the
          watchdog is standing down. Press <b>Start Broadcast</b> to resume.</p></div></div>`;
-    document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
+    setDiagAlert(false);
   } else if (hold > 0) {
     const coldActive = wdState.last_cold_restart && (Date.now() / 1000 - wdState.last_cold_restart) < 400;
     zone.innerHTML = coldActive
@@ -1247,7 +1341,7 @@ function renderStatus(s) {
       try { toast((await api("/api/stream/retry-now", { method: "POST" })).message); }
       catch (e) { toast(e.message, true); }
     });
-    document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+    setDiagAlert(true);
   } else if (!st.broadcasting && sv.phase === "retry_wait") {
     const n = sv.next_retry_in || 0;
     zone.innerHTML = `<div class="banner warn"><span class="bico">&#9203;</span><div>
@@ -1261,13 +1355,13 @@ function renderStatus(s) {
       try { toast((await api("/api/stream/retry-now", { method: "POST" })).message); }
       catch (e) { toast(e.message, true); }
     });
-    document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+    setDiagAlert(true);
   } else if (!st.broadcasting && sv.phase === "starting") {
     zone.innerHTML = `<div class="banner info"><span class="bico">&#9654;</span><div>
       <b>The encoder is starting.</b>
       <p>FFmpeg is connecting to the camera and the ingest. YouTube then needs a few minutes to
          create and auto-start the broadcast — <b>On YouTube</b> above updates when it has.</p></div></div>`;
-    document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
+    setDiagAlert(false);
   } else if (!st.broadcasting && st.youtube_configured) {
     const camOk = cam.rtsp_status === "reachable";
     zone.innerHTML = `<div class="banner"><span class="bico">&#9888;</span><div>
@@ -1275,7 +1369,7 @@ function renderStatus(s) {
       <p>${camOk
         ? 'The camera is reachable, so the failure is on the publishing side. Run <b>Diagnostics &rarr; Test Ingest Connection</b> to find out whether it is the network path or the stream key.'
         : 'The camera is also unreachable — check the camera first.'}</p></div></div>`;
-    document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+    setDiagAlert(true);
   } else if (st.broadcasting && wdState.standby === "broadcast_not_live") {
     const lastCold = wdState.last_cold_restart
       ? new Date(wdState.last_cold_restart * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
@@ -1287,16 +1381,16 @@ function renderStatus(s) {
          ${wdState.go_live_attempts ? `The watchdog pressed <b>Go Live</b> through the API ${wdState.go_live_attempts} time${wdState.go_live_attempts === 1 ? "" : "s"} without the broadcast going live. ` : ""}${lastCold ? `It tried a cold restart (stop, wait for YouTube to see the stream end, start) at <b>${lastCold}</b> and it did not help; it will try again later.` : "The watchdog will press Go Live through the API if a broadcast is ready, else do a cold restart (stop, wait for YouTube to see the stream end, start)."}
          If it keeps failing, in <b>YouTube Studio</b> make sure the stream key has a broadcast with
          <b>auto-start</b> enabled, or press <b>Go Live</b> there.</p></div></div>`;
-    document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
+    setDiagAlert(false);
   } else if (st.broadcasting && ingest && ingest.health === "noData" && st.uptime_seconds > 90) {
     zone.innerHTML = `<div class="banner"><span class="bico">&#9888;</span><div>
       <b>YouTube reports no data arriving on this stream key.</b>
       <p>The encoder has been running for ${fmtUptime(st.uptime_seconds)} but YouTube is not receiving
          it. Usual causes: a rotated stream key, another encoder using the same key, or an outbound
          network problem. Run <b>Diagnostics &rarr; Test Ingest Connection</b>.</p></div></div>`;
-    document.querySelector('[data-view="diagnostics"]').classList.add("alert");
+    setDiagAlert(true);
   } else {
-    zone.innerHTML = ""; document.querySelector('[data-view="diagnostics"]').classList.remove("alert");
+    zone.innerHTML = ""; setDiagAlert(false);
   }
 
   // Broadcast control state
@@ -1561,11 +1655,6 @@ function renderYouTube(yt, st) {
     x.classList.toggle("on", x.dataset.privacy === b.privacy));
 }
 
-$("btnRestart").addEventListener("click", async () => {
-  if (!confirm("Restart the broadcast encoder?\nViewers may see a brief interruption.")) return;
-  try { toast((await api("/api/stream/restart", { method: "POST" })).message); }
-  catch (e) { toast(e.message, true); }
-});
 $("btnWeatherRefresh").addEventListener("click", async () => {
   $("btnWeatherRefresh").disabled = true; toast("Refreshing weather overlay…");
   try { toast((await api("/api/weather/refresh", { method: "POST" })).message); loadOverlays(); }
@@ -1886,7 +1975,7 @@ async function loadVertical(quiet) {
   try { vs = await api("/api/vertical"); renderVertical($("vsDirty").style.display === "none"); }
   catch (e) { if (!quiet) toast("Vertical stream: " + e.message, true); }
 }
-setInterval(() => { if ($("view-broadcast").classList.contains("active")) loadVertical(true); }, 5000);
+setInterval(() => { if (viewOpen("vertical")) loadVertical(true); }, 5000);
 ["vsEnabled", "vsUrl", "vsRes", "vsBitrate"].forEach(id => {
   $(id).addEventListener("input", () => { $("vsDirty").style.display = ""; });
   $(id).addEventListener("change", () => { $("vsDirty").style.display = ""; });
@@ -2412,10 +2501,10 @@ function renderBuses(opts) {
     feed(pgmBus, $("pgmImg"), $("pgmMsg"), $("pgmEmpty"),
          withImages ? "/api/program/still?bus=pgm&t=" + Date.now() : null,
          pvSource === "camera"
-           ? "Still image. The Dashboard preview is set to Camera only, which does not "
+           ? "Still image. The Home preview is set to Camera only, which does not "
              + "show the scene layer, so it cannot stand in for Program."
            : (onAirScene ? "Still image of what is on air."
-                         : "Still image. Start the Dashboard preview for a moving picture."),
+                         : "Still image. Start the preview on Home for a moving picture."),
          onAirScene ? "The card on air could not be rendered as a still."
                     : "Camera unreachable, so there is no program still to show.");
   }
@@ -2427,7 +2516,7 @@ function renderBuses(opts) {
        sceneState.preview === "live"
          ? ((statusData && statusData.camera && statusData.camera.snapshot_error)
               ? "Camera frame unavailable: " + statusData.camera.snapshot_error
-              : "No camera frame yet - start the preview on the Dashboard and it will appear here.")
+              : "No camera frame yet - start the preview on Home and it will appear here.")
          : "That scene card could not be rendered.");
   const btn = $("btnTake");
   btn.classList.toggle("to-live", sceneState.preview === "live");
@@ -2440,6 +2529,9 @@ function renderBuses(opts) {
     sceneLabel(sceneState.away_scene) + ") to air";
   $("btnTakeLive").disabled = sceneState.program === "live";
   $("btnTakeAway").disabled = sceneState.program === sceneState.away_scene;
+  $("homeLive").classList.toggle("on", sceneState.program === "live");
+  $("homeAway").classList.toggle("on", sceneState.program !== "live");
+  $("homeAway").innerHTML = "&#9208; " + esc(sceneState.program !== "live" ? sceneLabel(sceneState.program) : sceneLabel(sceneState.away_scene));
   renderOnAirBanner();
 }
 
@@ -2458,14 +2550,13 @@ function renderOnAirBanner() {
   if (st && st.paused) {
     banner.className = "onair-banner off";
     $("oaHead").textContent = "Not broadcasting - stopped by you";
-    $("oaSub").innerHTML = "Nothing is being sent to YouTube. The monitors below show what " +
-      "<em>would</em> go out. Press Start Broadcast on the Dashboard to resume.";
+    $("oaSub").innerHTML = "Nothing is being sent to YouTube. Press <b>Start Broadcast</b> below to go live again.";
     return;
   }
   if (st && !st.broadcasting) {
     banner.className = "onair-banner off";
     $("oaHead").textContent = "Not broadcasting - the encoder is not running";
-    $("oaSub").textContent = "The monitors below show what would go out once it starts.";
+    $("oaSub").textContent = "Nothing is reaching YouTube yet. See the message below, or press Start Broadcast.";
     return;
   }
   if (onCamera) {
@@ -2487,7 +2578,7 @@ function renderOnAirBanner() {
   $("oaHead").textContent = "On air: " + name + " - viewers are NOT seeing the camera";
   $("oaSub").textContent = "You put this card up by hand. " +
     (camOk ? "The camera is healthy and ready. " : "") +
-    "Press TAKE CAMERA below to return the live view.";
+    "Tap Camera below to go back to the live view.";
 }
 
 function renderPvwPicker() {
@@ -2543,6 +2634,8 @@ async function take(target) {
 
 $("btnTake").addEventListener("click", () => take(sceneState.preview));
 $("btnTakeLive").addEventListener("click", () => take("live"));
+$("homeLive").addEventListener("click", () => take("live"));
+$("homeAway").addEventListener("click", () => take("away"));
 $("btnTakeAway").addEventListener("click", () => take("away"));
 $("btnBusRefresh").addEventListener("click", () => { loadScenes(); });
 $("pvwPick").addEventListener("change", e => setPreviewBus(e.target.value));
@@ -3045,6 +3138,19 @@ function renderSchedule(r) {
 $("btnSponsorRefresh").addEventListener("click", loadSchedule);
 $("reportDays").addEventListener("change", loadSchedule);
 
+// ---------- jump chips (long pages) ----------
+(function buildJump() {
+  const box = $("lfJump"); if (!box) return;
+  const panels = [...$("view-facts").querySelectorAll(".panel")];
+  box.innerHTML = panels.map((p, i) => {
+    p.id = p.id || "lfSec" + i;
+    const h = p.querySelector(".panel-head h2");
+    return `<button data-to="${p.id}">${h ? h.innerHTML : "Section " + (i+1)}</button>`;
+  }).join("");
+  box.querySelectorAll("button").forEach(b => b.addEventListener("click", () =>
+    $(b.dataset.to).scrollIntoView({ behavior: "smooth", block: "start" })));
+})();
+
 // ---------- boot ----------
 showView(location.hash.slice(1) || "dashboard");
 refreshStatus();
@@ -3055,10 +3161,10 @@ setInterval(refreshStatus, 3000);
 // The bus monitors are stills, so they need their own refresh. Only while the
 // Broadcast view is actually open - no point compositing frames nobody sees.
 setInterval(() => {
-  if ($("view-broadcast").classList.contains("active")) { loadScenes(); }
-  if ($("view-homeassistant").classList.contains("active")) { loadHA({ quiet: true }); }
+  if (viewOpen("broadcast") || viewOpen("automation")) { loadScenes(); }
+  if (viewOpen("homeassistant") || viewOpen("automation")) { loadHA({ quiet: true }); }
 }, 5000);
-setInterval(() => { if ($("view-dashboard").classList.contains("active")) { loadMetrics(); loadEvents(); } }, 10000);
+setInterval(() => { if (viewOpen("dashboard")) loadEvents(); if (viewOpen("health")) loadMetrics(); }, 10000);
 setInterval(() => { if ($("view-weather").classList.contains("active")) loadOverlays(); }, 60000);
 </script>
 </body>

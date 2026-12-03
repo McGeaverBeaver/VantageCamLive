@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,8 +120,11 @@ func TestIntegration(t *testing.T) {
 	store.RegisterRedaction()
 
 	logs := &syncBuf{}
-	dump = logs.String
 	files := engine.Files{Dir: cfgDir}
+	dump = func() string {
+		ff, _ := os.ReadFile(files.FFmpegLog())
+		return logs.String() + "\n--- ffmpeg.log ---\n" + string(ff)
+	}
 	cfg := engine.Config{HardwareAccel: false, HWDecode: "auto", GPUOverlays: "auto", YouTubeURL: "rtmp://127.0.0.1:11936/live2",
 		YouTubeBitrateK: 1500, YouTubeWidth: 1280, YouTubeHeight: 720, ScalingMode: "fill", SoftwarePreset: "ultrafast",
 		SoftwareCRF: 30, FallbackEnabled: true, ReconnectSettle: 1, KeyframeSeconds: 2, WeatherEnabled: true,
@@ -183,6 +187,10 @@ func TestIntegration(t *testing.T) {
 	waitFor(t, "on air after the managed restart", 30*time.Second, onAir)
 
 	ps, _ := exec.Command("ps", "-eo", "args").Output()
+	if runtime.GOOS == "windows" {
+		ps, _ = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }").Output()
+	}
 	for _, secret := range []string{"itestkey-123456", "campass99"} {
 		for _, line := range strings.Split(string(ps), "\n") {
 			if strings.Contains(line, secret) && !strings.Contains(line, "ffprobe") && !strings.Contains(line, "18555/camsrc") {
