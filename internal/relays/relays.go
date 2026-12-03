@@ -219,6 +219,8 @@ func (r *Relays) MediaMTXConfig() map[string]any {
 		"readTimeout": "60s", "writeTimeout": "60s",
 		"rtsp": true, "rtspAddress": addr,
 		"rtmp": false, "hls": false, "webrtc": false, "srt": false,
+		// Media-over-QUIC, on by default since MediaMTX 1.16 (:8892/:8893)
+		"moq": false,
 		// The API would hand the camera URL (with its password) to any local
 		// caller; nothing uses it.
 		"api": false, "metrics": false, "pprof": false, "playback": false,

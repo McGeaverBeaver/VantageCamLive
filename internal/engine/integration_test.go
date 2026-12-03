@@ -41,6 +41,7 @@ rtmpAddress: :11936
 hls: no
 webrtc: no
 srt: no
+moq: no
 api: no
 authMethod: internal
 authInternalUsers:

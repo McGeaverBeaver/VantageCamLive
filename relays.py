@@ -196,6 +196,8 @@ def render_mediamtx():
         "rtsp": True,
         "rtspAddress": f":{RTSP_PORT}" if local_stream else f"127.0.0.1:{RTSP_PORT}",
         "rtmp": False, "hls": False, "webrtc": False, "srt": False,
+        # Media-over-QUIC, on by default since MediaMTX 1.16 (:8892/:8893)
+        "moq": False,
         # The API would hand out the camera URL (with its password) to any
         # local caller - nothing here uses it.
         "api": False, "metrics": False, "pprof": False, "playback": False,
