@@ -77,7 +77,7 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
 - Settings: Docker reads environment variables; Windows reads the same names
   from `settings.env` in the data folder (the setup wizard writes it). A real
   environment variable still wins. Secrets never go in that file.
-- Encoder choice: YouTube > Primary feed > Video encoder in the admin page
+- Encoder choice: YouTube > Main stream > What makes the video in the admin page
   (`GET`/`POST /api/encoder`, `POST /api/encoder/test`, in
   `internal/admin/encoder.go`). It saves `ENCODER_PRIORITY` to `settings.env`
   and the engine switches at its next launch, no service restart. Where the

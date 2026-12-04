@@ -6,70 +6,95 @@
 <title>VantageCam Live setup</title>
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --panel2: #1c2129; --border: #2d333b;
-    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --green: #3fb950;
-    --red: #f85149; --orange: #d29922; --radius: 10px;
+    --bg: #0a0f15; --panel: #111922; --panel2: #18222e; --border: #243140; --border-strong: #35465a;
+    --text: #edf2f7; --muted: #94a3b5; --accent: #6cbcff; --primary: #1c74d1; --primary-hover: #2a86e6;
+    --green: #3ecf8e; --red: #f4636a; --orange: #f0b04f; --field: #0c121a;
+    --radius: 14px; --shadow: 0 1px 2px rgba(0,0,0,.35), 0 12px 32px rgba(0,0,0,.25);
+    --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f2f4f7; --panel: #ffffff; --panel2: #f4f6f9; --border: #e0e5ec; --border-strong: #c5ced9;
+      --text: #101923; --muted: #566375; --accent: #0d62bd; --primary: #1a6fc9; --primary-hover: #155eac;
+      --green: #0e7a49; --red: #c9303b; --orange: #9a5b05; --field: #ffffff;
+      --shadow: 0 1px 2px rgba(16,25,35,.06), 0 10px 30px rgba(16,25,35,.08);
+      color-scheme: light;
+    }
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 80px; }
-  h1 { font-size: 20px; margin-bottom: 4px; }
-  h1 span { color: var(--accent); }
-  .sub { color: var(--muted); margin-bottom: 18px; }
-  .steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
-  .steps button { background: var(--panel2); border: 1px solid var(--border); color: var(--muted);
-    border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
-  .steps button.on { color: var(--text); border-color: var(--accent); }
+  body { background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 32px 18px 80px; }
+  h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 6px; display: flex; align-items: center; gap: 12px; }
+  h1 span { color: var(--muted); font-weight: 500; }
+  .mark { width: 36px; height: 36px; border-radius: 10px; flex: none; display: inline-grid; place-items: center;
+          background: linear-gradient(140deg, #2a8cf0, #15b8a6); color: #fff; box-shadow: 0 2px 10px rgba(32,140,230,.35); }
+  .mark svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  h1 .mark { color: #fff; }
+  .sub { color: var(--muted); margin-bottom: 22px; font-size: 15.5px; }
+  .steps { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+  .steps button { background: var(--panel); border: 1px solid var(--border-strong); color: var(--muted);
+    border-radius: 999px; padding: 6px 15px; font: inherit; font-size: 13.5px; font-weight: 550; cursor: pointer; min-height: 36px; }
+  .steps button.on { color: #fff; background: var(--primary); border-color: var(--primary); font-weight: 650; }
   .steps button.done { color: var(--green); border-color: var(--green); }
   .steps button:disabled { opacity: .45; cursor: default; }
-  section.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; display: none; }
+  section.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 26px; display: none; box-shadow: var(--shadow); }
   section.card.on { display: block; }
-  section h2 { font-size: 16px; margin-bottom: 6px; }
-  section p.lead { color: var(--muted); margin-bottom: 14px; }
-  label { display: block; font-size: 12.5px; color: var(--muted); margin: 12px 0 4px; }
+  section h2 { font-size: 20px; font-weight: 700; letter-spacing: -.015em; margin-bottom: 6px; }
+  section p.lead { color: var(--muted); margin-bottom: 16px; max-width: 640px; }
+  label { display: block; font-size: 13.5px; font-weight: 600; color: var(--text); margin: 14px 0 6px; }
   input[type=text], input[type=password], input[type=number], select {
-    width: 100%; background: var(--panel2); border: 1px solid var(--border); color: var(--text);
-    border-radius: 6px; padding: 8px 10px; font: inherit; }
-  input:focus, select:focus { outline: none; border-color: var(--accent); }
-  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+    width: 100%; background: var(--field); border: 1px solid var(--border-strong); color: var(--text);
+    border-radius: 10px; padding: 11px 12px; font: inherit; font-size: 16px; min-height: 44px; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+  input[type=checkbox], input[type=radio] { accent-color: var(--primary-hover); width: 18px; height: 18px; flex: none; margin-top: 2px; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
   .row > * { flex: 1 1 200px; }
-  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
-  .b { display: inline-block; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
-    padding: 8px 14px; font: inherit; cursor: pointer; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; align-items: center; }
+  .b { display: inline-block; background: var(--panel2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 10px;
+    padding: 10px 16px; font: inherit; font-weight: 550; cursor: pointer; min-height: 44px; transition: background .12s, border-color .12s; }
   .b:hover { border-color: var(--accent); }
-  button.primary { background: #1f6feb; border-color: #1f6feb; }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 650; }
+  button.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
   button.b:disabled { opacity: .5; cursor: default; }
-  .nav { display: flex; justify-content: space-between; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
-  .msg { margin-top: 10px; font-size: 13px; min-height: 1em; }
+  .nav { display: flex; justify-content: space-between; gap: 10px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); }
+  .msg { margin-top: 10px; font-size: 14px; min-height: 1em; }
   .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: var(--orange); } .muted { color: var(--muted); }
-  .list { margin-top: 10px; display: grid; gap: 8px; }
-  .item { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; }
-  .item.sel { border-color: var(--accent); }
+  .list { margin-top: 12px; display: grid; gap: 10px; }
+  .item { background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; cursor: pointer; }
+  .item:hover { border-color: var(--border-strong); }
+  .item.sel { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
   .item small { color: var(--muted); display: block; }
-  .choice { display: grid; gap: 8px; margin-top: 8px; }
-  .choice label.opt { display: flex; gap: 10px; align-items: flex-start; margin: 0; color: var(--text);
-    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; font-size: 14px; }
-  .choice label.opt small { display: block; color: var(--muted); font-size: 12.5px; }
-  .check { display: flex; gap: 8px; align-items: center; margin-top: 10px; color: var(--text); font-size: 14px; }
-  .check input { width: auto; }
-  img.snap { max-width: 100%; border-radius: 8px; margin-top: 12px; border: 1px solid var(--border); }
-  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
-  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .choice { display: grid; gap: 10px; margin-top: 10px; }
+  .choice label.opt { display: flex; gap: 12px; align-items: flex-start; margin: 0; color: var(--text); font-weight: 600;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; cursor: pointer; font-size: 15px; }
+  .choice label.opt:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  .choice label.opt small { display: block; color: var(--muted); font-size: 13.5px; font-weight: 400; }
+  .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; color: var(--text); font-size: 15px; }
+  .check label { font-weight: 450; font-size: 15px; cursor: pointer; }
+  .check input { width: 18px; }
+  img.snap { max-width: 100%; border-radius: 12px; margin-top: 14px; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+  td, th { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; }
-  .note { background: var(--panel2); border-left: 3px solid var(--orange); padding: 10px 12px; border-radius: 6px; margin-top: 12px; font-size: 13px; }
-  .note.info { border-left-color: var(--accent); }
-  code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
-  ul.sum { list-style: none; margin-top: 10px; }
-  ul.sum li { padding: 5px 0; border-bottom: 1px solid var(--border); }
-  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--muted); border-top-color: transparent;
+  .note { background: color-mix(in srgb, var(--orange) 12%, transparent); border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent);
+    padding: 12px 14px; border-radius: 12px; margin-top: 14px; font-size: 14px; }
+  .note.info { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  code { background: var(--panel2); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+  ul.sum { list-style: none; margin-top: 12px; }
+  ul.sum li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .spin { display: inline-block; width: 13px; height: 13px; border: 2px solid var(--muted); border-top-color: transparent;
     border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -2px; }
   @keyframes s { to { transform: rotate(360deg); } }
+  @media (max-width: 560px) { section.card { padding: 20px 16px; } .nav .b { flex: 1; text-align: center; } }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>VantageCam <span>Live</span> setup</h1>
-  <p class="sub" id="subtitle">A few steps to get your camera live on YouTube. You can change everything later in the admin page.</p>
+  <h1><span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg></span><div>VantageCam <span>Live</span> setup</div></h1>
+  <p class="sub" id="subtitle">A few steps to get your camera live on YouTube. You can change everything later.</p>
   <div class="steps" id="steps"></div>
 
   <!-- 0 login -->
@@ -90,7 +115,7 @@
   <!-- 1 camera -->
   <section class="card" data-step="Camera">
     <h2>Camera</h2>
-    <p class="lead">Find the camera on your network, or type its RTSP address. The address (with its password) is kept in the protected secrets file.</p>
+    <p class="lead">Find the camera on your network, or type its RTSP address. The address (with its password) is stored safely.</p>
     <div class="btns"><button class="b" id="scanBtn">Search the network for cameras</button><span class="msg" id="scanMsg"></span></div>
     <div class="list" id="camList"></div>
     <div id="onvifBox" style="display:none">
@@ -120,7 +145,7 @@
   <!-- 2 youtube -->
   <section class="card" data-step="YouTube">
     <h2>YouTube</h2>
-    <p class="lead">Copy the stream key from YouTube Studio (Go live, Stream, Stream key). It is stored in the protected secrets file.</p>
+    <p class="lead">Copy the stream key from YouTube Studio (Go live, Stream, Stream key). It is stored safely and never shown again.</p>
     <label for="ytKey">Stream key</label>
     <input type="password" id="ytKey" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off">
     <div class="muted" id="ytHave" style="font-size:12.5px;margin-top:4px"></div>
@@ -178,16 +203,16 @@
   <!-- 5 extras -->
   <section class="card" data-step="Extras">
     <h2>Location and extras</h2>
-    <p class="lead">The location drives the weather overlay and switching to the night picture at sunset. Keys are optional and can be added later.</p>
+    <p class="lead">Your location is used for the weather on the stream and for switching to night mode at sunset. Keys are optional and can be added later.</p>
     <div class="row">
       <div><label for="place">Town or place</label><input type="text" id="place" placeholder="Barrie, ON"></div>
       <div style="flex:0 0 auto;align-self:flex-end"><button class="b" id="placeBtn">Find</button></div>
     </div>
     <div class="list" id="placeList"></div>
     <div class="msg" id="placeMsg"></div>
-    <div class="check"><input type="checkbox" id="weatherOn" checked><label for="weatherOn" style="margin:0">Weather overlay and weather alerts</label></div>
+    <div class="check"><input type="checkbox" id="weatherOn" checked><label for="weatherOn" style="margin:0">Show the weather and weather warnings on the stream</label></div>
     <div class="check"><input type="checkbox" id="brbOn" checked><label for="brbOn" style="margin:0">Show the "We'll Be Right Back" screen when the camera drops</label></div>
-    <div class="check"><input type="checkbox" id="wdOn" checked><label for="wdOn" style="margin:0">Watchdog: check the stream and restart it when YouTube stops receiving</label></div>
+    <div class="check"><input type="checkbox" id="wdOn" checked><label for="wdOn" style="margin:0">Automatic recovery: keep an eye on the stream and restart it if YouTube stops receiving it</label></div>
     <div class="check"><input type="checkbox" id="sunOn" checked><label for="sunOn" style="margin:0">Day/night from sunrise and sunset (otherwise 6 AM to 8 PM)</label></div>
     <label for="gemini">Google Gemini API key (Lake Facts, optional)</label>
     <input type="password" id="gemini" autocomplete="off" placeholder="leave empty to skip">

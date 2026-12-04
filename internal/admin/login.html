@@ -4,53 +4,74 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="referrer" content="same-origin">
-<title>Log in · VantageCam Admin</title>
+<title>Log in · VantageCam Live</title>
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f4f7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0f15">
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --panel2: #1c2129; --border: #2d333b;
-    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --green: #3fb950; --red: #f85149;
+    --bg: #0a0f15; --panel: #111922; --panel2: #18222e; --border: #243140; --border-strong: #35465a;
+    --text: #edf2f7; --muted: #94a3b5; --accent: #6cbcff; --primary: #1c74d1; --primary-hover: #2a86e6;
+    --green: #3ecf8e; --red: #f4636a; --orange: #f0b04f; --field: #0c121a;
+    --radius: 14px; --shadow: 0 1px 2px rgba(0,0,0,.35), 0 12px 32px rgba(0,0,0,.25);
+    --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f2f4f7; --panel: #ffffff; --panel2: #f4f6f9; --border: #e0e5ec; --border-strong: #c5ced9;
+      --text: #101923; --muted: #566375; --accent: #0d62bd; --primary: #1a6fc9; --primary-hover: #155eac;
+      --green: #0e7a49; --red: #c9303b; --orange: #9a5b05; --field: #ffffff;
+      --shadow: 0 1px 2px rgba(16,25,35,.06), 0 10px 30px rgba(16,25,35,.08);
+      color-scheme: light;
+    }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   body {
     background: var(--bg); color: var(--text);
-    font: 15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
-    display: flex; align-items: center; justify-content: center; padding: 16px;
+    font: 15px/1.55 var(--font); -webkit-font-smoothing: antialiased;
+    display: flex; align-items: center; justify-content: center; padding: 20px;
   }
-  main { width: 100%; max-width: 380px; }
-  .brand { display: flex; align-items: center; justify-content: center; gap: 8px;
-           font-size: 18px; font-weight: 600; margin-bottom: 18px; }
-  .brand span { color: var(--accent); }
-  form { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
-  h1 { font-size: 20px; margin-bottom: 4px; }
-  .lead { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
-  label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  main { width: 100%; max-width: 400px; }
+  .brand { display: flex; align-items: center; justify-content: center; gap: 11px;
+           font-size: 19px; font-weight: 700; letter-spacing: -.01em; margin-bottom: 22px; }
+  .brand .sub { color: var(--muted); font-weight: 500; }
+  .mark { width: 36px; height: 36px; border-radius: 10px; flex: none; display: inline-grid; place-items: center;
+          background: linear-gradient(140deg, #2a8cf0, #15b8a6); color: #fff; box-shadow: 0 2px 10px rgba(32,140,230,.35); }
+  .mark svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  form { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px 26px 24px; box-shadow: var(--shadow); }
+  h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 4px; }
+  .lead { color: var(--muted); font-size: 14.5px; margin-bottom: 20px; }
+  label.f { display: block; font-size: 13.5px; font-weight: 600; color: var(--text); margin: 14px 0 6px; }
   input[type=text], input[type=password] {
-    width: 100%; font-size: 16px; padding: 11px 12px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    width: 100%; font: inherit; font-size: 16px; padding: 12px 13px; border-radius: 10px;
+    border: 1px solid var(--border-strong); background: var(--field); color: var(--text);
   }
   input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
   .pw { position: relative; }
-  .pw input { padding-right: 64px; }
+  .pw input { padding-right: 68px; }
   .pw button { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-               background: none; border: 0; color: var(--accent); font-size: 13px; padding: 8px; cursor: pointer; }
-  .remember { display: flex; align-items: center; gap: 10px; margin: 16px 0 4px; font-size: 14px; cursor: pointer; }
-  .remember input { width: 18px; height: 18px; accent-color: var(--accent); }
-  .msg { min-height: 22px; margin-top: 12px; font-size: 14px; color: var(--red); }
+               background: none; border: 0; color: var(--accent); font: inherit; font-size: 14px; font-weight: 600; padding: 8px 10px; cursor: pointer; border-radius: 7px; }
+  .pw button:focus-visible, button.go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .remember { display: flex; align-items: center; gap: 10px; margin: 18px 0 4px; font-size: 14.5px; cursor: pointer; }
+  .remember input { width: 18px; height: 18px; accent-color: var(--primary-hover); }
+  .msg { min-height: 22px; margin-top: 12px; font-size: 14.5px; font-weight: 550; color: var(--red); }
   button.go {
-    width: 100%; margin-top: 6px; font-size: 16px; font-weight: 600; padding: 12px;
-    border: 0; border-radius: 8px; background: #238636; color: #fff; cursor: pointer;
+    width: 100%; margin-top: 6px; font: inherit; font-size: 16px; font-weight: 650; padding: 13px; min-height: 50px;
+    border: 0; border-radius: 11px; background: var(--primary); color: #fff; cursor: pointer; transition: background .12s;
   }
+  button.go:hover { background: var(--primary-hover); }
   button.go:disabled { opacity: .6; cursor: default; }
-  .foot { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 14px; }
+  .foot { color: var(--muted); font-size: 13px; text-align: center; margin-top: 18px; line-height: 1.5; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--panel2); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; }
 </style>
 </head>
 <body>
 <main>
-  <div class="brand">&#128249; VantageCam <span>Admin</span></div>
+  <div class="brand"><span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg></span><span>VantageCam <span class="sub">Live</span></span></div>
   <form id="f" novalidate>
     <h1>Log in</h1>
-    <p class="lead">Use the admin user name and password for this camera.</p>
+    <p class="lead">Enter the user name and password you chose when you set up this camera.</p>
     <label class="f" for="user">User name</label>
     <input type="text" id="user" name="username" autocomplete="username" autocapitalize="none"
            spellcheck="false" maxlength="100" required autofocus>
@@ -63,7 +84,7 @@
     <div class="msg" id="msg" role="alert" aria-live="polite"></div>
     <button class="go" id="go" type="submit">Log in</button>
   </form>
-  <p class="foot">Forgot the password? Reset the <code>admin_pass</code> secret on the machine that runs VantageCam Live.</p>
+  <p class="foot">Forgot the password? It can be reset on the computer that runs VantageCam Live (the <code>admin_pass</code> setting).</p>
 </main>
 <script>
 (function () {

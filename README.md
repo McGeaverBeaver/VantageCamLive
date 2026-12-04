@@ -5,7 +5,7 @@
 > any tool that lists host processes (`ps`, `top`, `/proc`, the Unraid Management Agent,
 > monitoring and AI agents) could read them. After deploying v2.16 **reset the YouTube
 > stream key** (YouTube Studio → Go live → Stream key → Reset) **and change the camera's
-> RTSP password**, then enter the new values in the WebUI (Settings → Secrets → Replace).
+> RTSP password**, then enter the new values in the WebUI (Settings → Keys & passwords → Change).
 > See [Secrets](#-secrets).
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -139,7 +139,7 @@ and out of the WebUI:
 - **One redaction helper** for container logs, `ffmpeg.log`, `watchdog.log`,
   `events.jsonl`, the supervisor state, exception text and every API response. Old log
   files are scrubbed on first start.
-- **Settings → Secrets** in the WebUI shows each secret masked with a **Replace** button.
+- **Settings → Keys & passwords** in the WebUI shows each secret masked with a **Change** button.
   Saved values are never sent back to the browser.
 - Faster camera-loss detection: the relay knows when the camera's stream is gone even while
   its host still answers, so the BRB screen comes up in ~3 s instead of after the 30 s
@@ -175,7 +175,7 @@ only cure was Stop → wait → Start.* The causes were in the recovery logic, n
   canvas shows that centre 9:16 crop live with your overlays as you drag them.
 - **The weather card's UPDATED time moved next to the location name**, so it is no longer in the
   right-hand strip that the phone crop removes.
-- **Diagnostics → YouTube Broadcast State** shows every stream on the channel (which one is
+- **System → Troubleshooting → What does YouTube see?** shows every stream on the channel (which one is
   VantageCam's, its status and health), the active, upcoming and recent broadcasts with their
   lifecycle, bound stream and auto-start flags, and the exact verdict the watchdog would reach.
   The Watchdog card on the dashboard shows that verdict live.
@@ -201,7 +201,7 @@ only cure was Stop → wait → Start.* The causes were in the recovery logic, n
 - **Verification window raised to 300 s** (was 120 s — shorter than YouTube's own start-up time).
 - **Stop and Start work immediately.** Every wait in the watchdog (backoff up to 15 min,
   verification, camera wait) and in the supervisor (startup and output backoff) ends the moment
-  you press Stop; pressing Start (or **Retry Now**) between attempts cancels the backoff instead
+  you press Stop; pressing Start (or **Try again now**) between attempts cancels the backoff instead
   of making you wait it out — or Stop first.
 - **No more `kill -9` reconnects.** Freeze detection, camera-loss and BRB switches now stop FFmpeg
   with SIGTERM first, so it sends the RTMP unpublish and YouTube closes the session cleanly, and
@@ -305,7 +305,7 @@ the off-season — and the whole thing is built for a channel that never goes of
 **Program and Preview.** The Broadcast page carries two monitors, like a vision mixer.
 **Program** (red) is what viewers are seeing right now. **Preview** (green) is what a take
 would put there, composited with the live sponsor and weather overlays so you see exactly
-what you are about to cut to. Press **TAKE** and the buses swap, so Preview immediately
+what you are about to cut to. Press the big **Show … now** button and the buses swap, so Preview immediately
 shows what you would cut back to.
 
 **Switching never restarts the encoder.** This is the important part. The pipeline carries a
@@ -427,7 +427,7 @@ stat tiles now carry sparklines with a hover readout, and gaps are drawn as gaps
 break in the line *is* the outage, which is exactly what you want to see at a glance.
 
 ### 📱 Vertical 9:16 Stream (alongside the 16:9 one)
-WebUI → **YouTube** → **Vertical feed**. Off by default. When on, the encoder splits
+WebUI → **YouTube** → **Vertical stream**. Off by default. When on, the encoder splits
 the composited 2560x1440 picture: the 16:9 output is unchanged, and a second branch takes the
 centre 9:16 (`crop=810:1440:875:0`, the same region the layout editor's *mobile crop guide*
 shows), scales it to 1080x1920 (or leaves it at 810x1440) and encodes it with the same encoder
@@ -438,7 +438,7 @@ shows), scales it to 1080x1920 (or leaves it at 810x1440) and encodes it with th
 - **Can't take the 16:9 stream down:** the 9:16 encode goes to a loopback-only MediaMTX path,
   and a separate forwarder copies it (no re-encode) to the vertical ingest with its own retry
   and backoff. If the encoder ever refuses to start with the 9:16 output, it starts without it
-  and the panel says so until you Save & Apply again.
+  and the panel says so until you press Save & update the stream now again.
 - **Live status** in the panel (Streaming / Waiting / Retrying ...), and in the event timeline.
 - **YouTube → Broadcasts** shows both broadcasts side by side, each read from YouTube on its
   own (live / upcoming, viewers, visibility, YouTube's ingest health for its key), with a link
@@ -469,7 +469,7 @@ from the logs alongside the YouTube key.
 ### 🎛️ Broadcast Controls — Start, Stop and Visibility
 The dashboard now controls the broadcast itself, not just the encoder process:
 
-- **Start / Stop Broadcast** — Stop really means stopped. It writes `/config/stream_paused`,
+- **Start / Stop streaming** — Stop really means stopped. It writes `/config/stream_paused`,
   which the supervisor, the watchdog and the Docker healthcheck all honour, so nothing
   respawns the encoder behind your back and the container is not marked unhealthy. The
   stop persists across container restarts.
@@ -499,11 +499,11 @@ live preview as the backdrop so you see exactly what you are arranging.
 - Coordinates are in the 2560×1440 composition canvas, so one layout is correct at 1080p, 1440p and 4K
 - Sponsor logos are re-rendered at the box size you choose, so resizing stays crisp
 - Hiding an overlay removes its FFmpeg input entirely (a little less CPU)
-- **Save** applies to the preview; **Save & Apply** also restarts the encoder to push it on air
+- **Save** applies to the preview; **Save & update the stream now** also restarts the encoder to push it on air
 
 ### 🧪 Ingest Diagnostics
 FFmpeg reports every publishing failure as a generic `I/O error`, which makes a blocked port,
-a broken TLS path and a rejected stream key look identical. The new **Diagnostics** page (and a
+a broken TLS path and a rejected stream key look identical. The **Troubleshooting** page (under System) (and a
 boot-time check) walks the path one layer at a time — **DNS → TCP → TLS handshake** — and names
 the layer that failed, with a specific remedy. It sends no stream key, so it is safe to run while live.
 
@@ -603,7 +603,7 @@ Open `http://<host>:9999/` and log in on the login page with `ADMIN_USER` / `ADM
 
 ### Broadcast Controls
 
-- **Start / Stop Broadcast** — Stop writes `/config/stream_paused`, which the supervisor,
+- **Start / Stop streaming** — Stop writes `/config/stream_paused`, which the supervisor,
   the watchdog and the Docker healthcheck all honour, so nothing respawns the encoder
   behind your back and the container is not marked unhealthy. It persists across restarts.
 - **Visibility** — flip the live broadcast between Public / Unlisted / Private (needs the
@@ -620,10 +620,10 @@ The page answers one question first, in plain words, in a coloured banner at the
 
 | Banner | Means |
 |:-------|:------|
-| 🟢 **On air: the camera** | Viewers are seeing the live camera feed |
-| 🟠 **On air: &lt;card name&gt; — viewers are NOT seeing the camera** | You put a card up by hand; press TAKE CAMERA to go back |
-| 🟠 **On air: technical difficulties card (automatic)** | The camera stopped responding; it returns by itself |
-| 🔴 **Not broadcasting** | Nothing is reaching YouTube at all, whatever the monitors show |
+| 🟢 **Viewers are watching the camera** | Everything is live |
+| 🟠 **Viewers are seeing “&lt;scene name&gt;”, not the camera** | You put a card up by hand; press **Show the camera** to go back |
+| 🟠 **Viewers are seeing the camera-failure scene** | The camera stopped responding; it returns by itself |
+| 🔴 **Off air** | Nothing is reaching YouTube at all, whatever the monitors show |
 
 The header pill is the same fact in one word: **CAMERA**, **AWAY CARD** or **OFF AIR**.
 
@@ -639,7 +639,7 @@ broadcast, so you see what is being encoded right now.
 
 **On YouTube** is the destination side: the real broadcast, embedded from YouTube, so you can
 confirm what viewers are actually receiving. It needs the YouTube API credentials to find the
-video, and it is **not loaded automatically** &mdash; press **Load player**, because it pulls
+video, and it is **not loaded automatically** &mdash; press **Watch here**, because it pulls
 the full stream over your connection and you rarely want that on a phone.
 
 The preview source selector matters when a scene is on air:
@@ -651,7 +651,7 @@ The preview source selector matters when a scene is on air:
 
 *(The old "BRB screen" option is gone. It only ever previewed the fallback card and could not put
 anything on air, which read as a missing feature. Scenes do the job properly: line the
-Technical Difficulties card up on the Preview bus and press TAKE.)*
+Technical Difficulties card up up next and press the big **Show … now** button.)*
 
 > **The Preview bus does not open its own camera connection.** The running preview publishes a
 > clean camera frame alongside its composed one, from the same decode. Cameras that cap
@@ -745,7 +745,7 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 ## 🚑 Stream Won't Start?
 
 FFmpeg collapses every publishing failure into `I/O error`, so start by identifying **which layer**
-is broken. Open **Admin WebUI → Diagnostics → Test Ingest Connection**, or from a shell:
+is broken. Open **Admin WebUI → System → Troubleshooting → Test the connection**, or from a shell:
 
 ```bash
 docker exec vantagecam python3 /ingest_probe.py --text "$YOUTUBE_URL"
@@ -832,8 +832,8 @@ Each secret is looked up in this order:
 3. `/config/secrets.json` — the app's own store, `chmod 600`, edited from the WebUI
 4. the plain variable — **legacy fallback only**; migrated into the store on startup
 
-**Easiest (Unraid):** start the container, open the WebUI → **Settings → Secrets**, and
-**Replace** each value. Or create the file yourself before the first start:
+**Easiest (Unraid):** start the container, open the WebUI → **Settings → Keys & passwords**, and
+press **Set** on each value. Or create the file yourself before the first start:
 
 ```bash
 cat > /mnt/user/appdata/vantagecam/secrets.json <<'EOF'
@@ -985,7 +985,7 @@ Create a folder on your host for persistent data. The container auto-creates sub
 └── stream_paused        # Present only while the broadcast is stopped from the WebUI
 ```
 
-> Delete `stream_paused` (or press **Start Broadcast**) to resume a broadcast that was
+> Delete `stream_paused` (or press **Start streaming**) to resume a broadcast that was
 > stopped from the dashboard — the stop is deliberately persistent across restarts.
 
 ### Quick Start (Unraid)
@@ -995,7 +995,7 @@ Create a folder on your host for persistent data. The container auto-creates sub
 3. Select **VantageCamLive** from the Template dropdown
 4. Configure the non-secret variables and click **Apply** — leave the camera URL without
    credentials (or empty) and the stream key empty
-5. Open the WebUI (`http://<host>:9999/`) → **Settings → Secrets** and enter the camera URL
+5. Open the WebUI (`http://<host>:9999/`) → **Settings → Keys & passwords** and enter the camera URL
    with credentials and the stream key (see [Secrets](#-secrets)). On the first start the
    container generates an admin password into `secrets.json`; read it on the host with
    `cat /mnt/user/appdata/vantagecam/secrets.json`, log in, and change it in the same panel.
@@ -1277,7 +1277,7 @@ The watchdog monitors your stream and automatically recovers from failures.
 5. **Checks** RTSP source health before attempting restart (prevents loops when camera is down)
 6. **Stops** FFmpeg gracefully (SIGINT → SIGTERM → SIGKILL)
 7. **Waits** with exponential backoff (10s → 20s → 40s... up to 15 min) — **Stop** in the WebUI
-   ends the wait immediately, and Start/Retry Now cancels it
+   ends the wait immediately, and Start/Try again now cancels it
 8. **Restarts** via the existing start.sh loop
 9. **Verifies** for up to `WATCHDOG_VERIFICATION_TIMEOUT` (300 s) that the stream is stable
 10. **Sets** broadcast to PUBLIC (if YouTube API configured)
@@ -1376,7 +1376,7 @@ environment:
 ```
 
 The client secret and refresh token are secrets (`youtube_client_secret`,
-`youtube_refresh_token`): enter them in **Settings → Secrets**, then restart the container.
+`youtube_refresh_token`): enter them in **Settings → Keys & passwords**, then restart the container.
 
 ### Step 4: Deploy Status Endpoint
 
