@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# VantageCam Live installer for Linux (Raspberry Pi OS, Debian, Ubuntu and
+# VantageCam Live, by Cook's Bay Labs (https://cooksbaylabs.dev).
+# Installer for Linux (Raspberry Pi OS, Debian, Ubuntu and
 # other systemd distributions; arm64, armhf/armv7 and x86-64).
 #
 #   curl -fsSL https://raw.githubusercontent.com/McGeaverBeaver/VantageCamLive/main/install.sh | sudo bash
@@ -290,7 +291,7 @@ chown "$SVC_USER:$SVC_USER" "$DATA_DIR/settings.env"; chmod 0640 "$DATA_DIR/sett
 # ------------------------------------------------------------------ service
 cat >"$UNIT" <<EOF
 [Unit]
-Description=VantageCam Live
+Description=VantageCam Live (Cook's Bay Labs)
 Documentation=https://github.com/${REPO}
 After=network-online.target
 Wants=network-online.target
@@ -349,4 +350,6 @@ echo
 "$WRAPPER" setup-link | sed "s/^/  /"
 echo
 echo "  Manage it:  vantagecam status | restart | logs | upgrade | uninstall"
+echo
+echo "  Made by Cook's Bay Labs: https://cooksbaylabs.dev"
 echo

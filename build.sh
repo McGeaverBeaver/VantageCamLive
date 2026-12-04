@@ -167,6 +167,8 @@ LABELS=(
     --label "org.opencontainers.image.version=${SEMVER:-$BRANCH}"
     --label "org.opencontainers.image.created=$CREATED"
     --label "org.opencontainers.image.title=VantageCamLive"
+    --label "org.opencontainers.image.vendor=Cook's Bay Labs"
+    --label "org.opencontainers.image.authors=Cook's Bay Labs <https://cooksbaylabs.dev>"
     --label "org.opencontainers.image.url=https://github.com/McGeaverBeaver/VantageCamLive"
 )
 

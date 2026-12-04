@@ -1496,7 +1496,7 @@ const lastPage = {};
     ? `<button class="nav-item top" data-view="${sec.pages[0][0]}"><span class="ico">${sec.ico}</span> ${sec.label}<span class="dot"></span></button>`
     : `<div class="nav-sep"><span class="ico">${sec.ico}</span> ${sec.label}</div>` +
       sec.pages.map(pg => `<button class="nav-item" data-view="${pg[0]}">${pg[1]}<span class="dot"></span></button>`).join("")
-  ).join("") + '<div id="navFooter">VantageCam Live</div>';
+  ).join("") + '<div id="navFooter">VantageCam Live<br>by <a href="https://cooksbaylabs.dev" target="_blank" rel="noopener">Cook&rsquo;s Bay Labs</a></div>';
   $("tabbar").innerHTML = SECTIONS.map(sec =>
     `<button class="tab" data-section="${sec.id}"><span class="tico">${sec.ico}</span><span>${sec.label}</span><span class="dot"></span></button>`).join("");
   document.querySelectorAll("#sidebar .nav-item").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));

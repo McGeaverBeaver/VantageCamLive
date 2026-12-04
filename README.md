@@ -13,6 +13,8 @@
 
 **Open-Source Automated Live Stream Broadcaster with Weather, Smart Alerts & Self-Healing**
 
+A [Cook's Bay Labs](https://cooksbaylabs.dev) project.
+
 > 📺 **See it in action:** [https://simcoelocal.com/](https://simcoelocal.com/)
 
 Transform a standard security camera feed into a professional broadcast without the hassle. VantageCam Live runs entirely in Docker and handles all the heavy lifting for you:
@@ -2084,7 +2086,7 @@ The playlist plays all MP3 files in alphabetical order, then loops back to the b
 ---
 ## 📄 License
 
-MIT License - See [LICENSE](LICENSE) for details.
+MIT License, © [Cook's Bay Labs](https://cooksbaylabs.dev) - See [LICENSE](LICENSE) for details.
 
 ---
 ## 🤝 Contributing
@@ -2096,3 +2098,4 @@ Contributions welcome! Please open an issue or submit a PR.
 
 - **Issues:** [GitHub Issues](https://github.com/McGeaverBeaver/VantageCamLive/issues)
 - **Demo:** [https://simcoelocal.com/](https://simcoelocal.com/)
+- **Made by:** [Cook's Bay Labs](https://cooksbaylabs.dev)

@@ -30,10 +30,10 @@
         "fixed": { "file_version": "0.0.0.0", "product_version": "0.0.0.0" },
         "info": {
           "0409": {
-            "CompanyName": "VantageCam Live",
+            "CompanyName": "Cook's Bay Labs",
             "FileDescription": "VantageCam Live",
             "InternalName": "vantagecam",
-            "LegalCopyright": "MIT License",
+            "LegalCopyright": "Copyright (c) 2025 Cook's Bay Labs. MIT License.",
             "OriginalFilename": "vantagecam.exe",
             "ProductName": "VantageCam Live",
             "ProductVersion": "dev",

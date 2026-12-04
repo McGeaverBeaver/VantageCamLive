@@ -7,7 +7,9 @@ ARG MTX_VERSION=v1.22.1
 ARG VERSION=2.16.0
 
 # Image metadata
-LABEL maintainer="McGeaverBeaver"
+LABEL maintainer="Cook's Bay Labs <https://cooksbaylabs.dev>"
+LABEL org.opencontainers.image.vendor="Cook's Bay Labs"
+LABEL org.opencontainers.image.authors="Cook's Bay Labs <https://cooksbaylabs.dev>"
 LABEL version="${VERSION}"
 LABEL description="Automated 24/7 Live Stream Broadcaster with Weather, Smart Alerts & Self-Healing"
 LABEL org.opencontainers.image.source="https://github.com/McGeaverBeaver/VantageCamLive"
