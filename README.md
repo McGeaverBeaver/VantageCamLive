@@ -561,11 +561,30 @@ See [Admin WebUI & Stream Preview](#-admin-webui--stream-preview).
 
 ## 🖥️ Admin WebUI & Stream Preview
 
-Open `http://<host>:9999/` and log in with `ADMIN_USER` / `ADMIN_PASS`.
+Open `http://<host>:9999/` and log in on the login page with `ADMIN_USER` / `ADMIN_PASS`.
 
 > 🔒 The WebUI **refuses all requests** until `ADMIN_PASS` is set to something
 > other than the shipped defaults. Keep port 9999 on your LAN — don't port-forward
 > it to the internet (put it behind a reverse proxy with TLS if you need remote access).
+
+**How the login works**
+
+- A login page (`/login`), not the browser's popup. "Keep me signed in on this device"
+  keeps you in for up to 30 days; otherwise the login ends when the browser closes,
+  after 12 hours without use, or 24 hours at most. **Log out** is at the top right.
+- Each login gets a fresh random session (256-bit) in an `HttpOnly`, `SameSite=Strict`
+  cookie (`Secure` behind an HTTPS reverse proxy that sends `X-Forwarded-Proto`).
+  Only a hash of it is stored (`/config/admin_sessions.json`), so sessions survive a
+  restart but the file cannot be used to log in.
+- Every change (POST) needs the page's CSRF token and must come from the admin page
+  itself; requests made by other websites are refused.
+- 10 wrong logins from one address within 10 minutes lock that address out for 10 minutes.
+- Changing the password (or the user name) logs out every other device at once.
+- Scripts can still send HTTP Basic credentials (`curl -u admin:…`); they share the
+  lockout, and no browser popup is ever shown.
+- `DISABLE_LOGIN=true` is the **only** way to switch the login off (for example
+  behind a reverse proxy that does its own login). The page then shows a red
+  **Login off** badge and the log warns at every start.
 
 ### The Pages
 
@@ -665,11 +684,15 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `PREVIEW_IDLE_TIMEOUT` | `120` | Seconds without viewers before auto-stop |
 | `PREVIEW_LOW_CPU` | `false` | Decode keyframes only (~1 fps, big CPU saving on 4K cams) |
 
-### API Endpoints (all require Basic auth)
+### API Endpoints (all need the login: the session cookie plus `X-CSRF-Token` on POSTs, or HTTP Basic for scripts)
 
 | Endpoint | Method | Description |
 |:---------|:-------|:------------|
 | `/api/health` | GET | Liveness probe (no auth) |
+| `/login` | GET | Login page (no auth) |
+| `/api/auth/login` | POST | `{"user","password","remember"}` as JSON — starts a session |
+| `/api/auth/logout` | POST | Ends this session |
+| `/api/auth/session` | GET | Who is logged in, and whether the login is off |
 | `/api/status` | GET | Full status JSON (stream, camera, audio, watchdog, day/night, preview, system) |
 | `/api/config` | GET | Effective configuration as the container sees it |
 | `/api/secrets` | GET | Every secret's name, source and **masked** form — values are never returned |
@@ -1513,6 +1536,7 @@ compiled in. Anything not listed here is internal and not configurable.
 | `RTSP_SOURCE` | - | Camera RTSP URL. **With credentials it is a secret** (`rtsp_source`, see [Secrets](#-secrets)); a URL without credentials may stay here. |
 | `ADMIN_USER` | `cam_admin` | Username for the Admin WebUI and the RTSP output |
 | `ADMIN_PASS` | - | **Secret** `admin_pass`. **The WebUI refuses every request while it is unset or a shipped default** (`your_secure_password`, `change_me_please`). |
+| `DISABLE_LOGIN` | `false` | `true` turns the WebUI login off completely. Only for a WebUI that a reverse proxy already protects with its own login — anyone who reaches port 9999 then controls the stream. |
 | `YOUTUBE_KEY` | - | **Secret** `youtube_key`. Without it the container still runs (preview, overlays, weather) but publishes nothing. Adding the first key needs a container restart. |
 | `KEYFRAME_SECONDS` | `2` | Keyframe interval in seconds, enforced by time regardless of camera frame rate (YouTube recommends 2, max 4). `0` disables and leaves only `-g 60`. |
 | `RECONNECT_SETTLE_SECONDS` | `3` | Pause between one encoder ending and the next publishing with the same key, so the ingest can drop the old session first. |

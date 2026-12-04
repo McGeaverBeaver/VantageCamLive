@@ -705,7 +705,7 @@ func (s *Server) replaceSecret(name string, value any) (bool, string, int) {
 		return true, "Saved - applies on the next encoder start.", 200
 	case "immediate":
 		if name == "admin_pass" {
-			return true, "Saved - in effect now (your browser will ask you to log in again).", 200
+			return true, "Saved - in effect now. Every other device has to log in again.", 200
 		}
 		return true, "Saved - in effect now.", 200
 	}

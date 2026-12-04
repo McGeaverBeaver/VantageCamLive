@@ -57,6 +57,8 @@
   <Config Name="RTSP Source (no credentials)" Target="RTSP_SOURCE" Default="" Mode="" Description="Camera RTSP URL WITHOUT user/password, e.g. rtsp://192.168.1.50:554/stream. A camera that needs a login: leave this empty and enter the full URL in the WebUI (Settings, Secrets, Camera RTSP URL) - it is stored in /config/secrets.json, never in the template." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Admin User" Target="ADMIN_USER" Default="admin" Mode="" Description="Username for the Admin WebUI and the RTSP output. The password is a secret: on first start one is generated into /config/secrets.json (admin_pass) - change it in the WebUI (Settings, Secrets)." Type="Variable" Display="always" Required="true" Mask="false">admin</Config>
 
+  <Config Name="Disable Login" Target="DISABLE_LOGIN" Default="false" Mode="" Description="true turns the Admin WebUI login OFF. Leave false unless a reverse proxy in front of port 9999 already asks for its own login: with true, anyone who can reach the WebUI controls the stream." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+
   <!-- Hardware Acceleration -->
   <Config Name="Hardware Accel" Target="HARDWARE_ACCEL" Default="true" Mode="" Description="Use Intel QuickSync (true) or Software encoding (false)" Type="Variable" Display="always" Required="false" Mask="false">true</Config>
   <Config Name="VAAPI Device" Target="VAAPI_DEVICE" Default="/dev/dri/renderD128" Mode="" Description="VAAPI render device path (advanced)" Type="Variable" Display="advanced" Required="false" Mask="false">/dev/dri/renderD128</Config>

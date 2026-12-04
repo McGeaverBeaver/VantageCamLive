@@ -18,10 +18,15 @@ Serves a browser dashboard (port 9999 by default) that lets the admin:
   - Manage sponsor logos (list / upload / delete per slot + day/night).
   - Tail the watchdog / ffmpeg / weather logs.
 
-Security:
-  - HTTP Basic auth using ADMIN_USER / ADMIN_PASS (timing-safe comparison).
+Security (see admin_auth.py):
+  - A login page (/login) with ADMIN_USER / ADMIN_PASS (timing-safe), then a
+    server-side session in an HttpOnly SameSite=Strict cookie, a CSRF token on
+    every POST, cross-site POSTs refused, 10 wrong logins per address in 10
+    minutes lock that address out. HTTP Basic still works for scripts, but no
+    browser popup is ever asked for.
   - Refuses to serve anything except a setup notice while ADMIN_PASS is
     unset or still one of the shipped defaults.
+  - DISABLE_LOGIN=true is the only switch that turns the login off.
   - No CORS headers on purpose: same-origin only.
 
 Stdlib-only on purpose (matches the rest of the project - no new deps).
@@ -34,14 +39,16 @@ import json
 import time
 import hmac
 import base64
+import hashlib
 import signal
 import shutil
 import socket
 import threading
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
+import admin_auth
 import overlay_layout
 import scenes
 import scene_schedule
@@ -156,6 +163,10 @@ PREVIEW_CAM_JPG = os.path.join(PREVIEW_DIR, "preview_camera.jpg")
 UI_FILE_CANDIDATES = [
     "/admin_ui.html",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_ui.html"),
+]
+LOGIN_FILE_CANDIDATES = [
+    "/login.html",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "internal", "admin", "login.html"),
 ]
 
 ALLOWED_AD_EXT = {".png", ".jpg", ".jpeg", ".webp"}
@@ -1555,7 +1566,7 @@ def replace_secret(name, value):
         return True, "Saved - applies on the next encoder start.", 200
     if applies == "immediate":
         if name == "admin_pass":
-            return True, "Saved - in effect now (your browser will ask you to log in again).", 200
+            return True, "Saved - in effect now. Every other device has to log in again.", 200
         return True, "Saved - in effect now.", 200
     return True, "Saved - restart the container to apply it.", 200
 
@@ -1568,6 +1579,36 @@ def password_is_usable():
     return _admin_pass() not in _KNOWN_DEFAULT_PASSWORDS
 
 
+# ---- login (admin_auth.py) ---------------------------------------------------
+LOGIN_DISABLED = admin_auth.login_disabled()
+SESSIONS = admin_auth.SessionStore(os.path.join(CONFIG_DIR, admin_auth.SESSIONS_FILE))
+LOGIN_LIMITER = admin_auth.Limiter()
+_LOGIN_PAGE = None
+
+
+def login_page():
+    """(html bytes, CSP) - the page's one inline script is allowed by its hash."""
+    global _LOGIN_PAGE
+    if _LOGIN_PAGE is None:
+        html = None
+        for candidate in LOGIN_FILE_CANDIDATES:
+            try:
+                with open(candidate, "rb") as f:
+                    html = f.read()
+                break
+            except OSError:
+                continue
+        if html is None:
+            return None, None
+        m = re.search(rb"<script>(.*?)</script>", html, re.S)
+        script_hash = base64.b64encode(hashlib.sha256(m.group(1) if m else b"").digest()).decode()
+        csp = ("default-src 'none'; script-src 'sha256-" + script_hash + "'; "
+               "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
+               "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        _LOGIN_PAGE = (html, csp)
+    return _LOGIN_PAGE
+
+
 class AdminHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "VantageCamAdmin"
@@ -1577,8 +1618,12 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     # ---- plumbing ------------------------------------------------------------
 
-    def _security_headers(self):
+    def _security_headers(self, csp=None):
+        for name, value in getattr(self, "_extra_headers", None) or []:
+            self.send_header(name, value)
+        self._extra_headers = []
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("X-Frame-Options", "DENY")
         # strict-origin-when-cross-origin, not no-referrer: YouTube refuses to
         # play an embed whose page sends no Referer (player error 153). This
@@ -1589,11 +1634,12 @@ class AdminHandler(BaseHTTPRequestHandler):
         # frame-src is the only outbound allowance: it lets the dashboard embed
         # the YouTube player so the operator can see what actually arrives at
         # the destination. Scripts, styles and XHR stay same-origin.
-        self.send_header("Content-Security-Policy",
+        self.send_header("Content-Security-Policy", csp or
                          "default-src 'self'; img-src 'self' data: https://i.ytimg.com; "
                          "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
                          "connect-src 'self'; "
-                         "frame-src https://www.youtube-nocookie.com https://www.youtube.com")
+                         "frame-src https://www.youtube-nocookie.com https://www.youtube.com; "
+                         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 
     def send_json(self, data, status=200):
         # Last line of defence: no API response can carry a credential, even
@@ -1607,47 +1653,195 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_bytes(self, data, content_type, status=200, cache="no-store"):
+    def send_bytes(self, data, content_type, status=200, cache="no-store", csp=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
-        self._security_headers()
+        self._security_headers(csp)
         self.end_headers()
         self.wfile.write(data)
 
-    def check_auth(self):
-        if not password_is_usable():
-            body = (b"<html><body style='font-family:sans-serif;background:#111;color:#eee;"
-                    b"display:flex;align-items:center;justify-content:center;height:100vh'>"
-                    b"<div style='max-width:540px'><h2>&#128274; Admin WebUI is locked</h2>"
-                    b"<p>Set a real admin password - <code>admin_pass</code> in "
-                    b"<code>/config/secrets.json</code>, a Docker secret <code>admin_pass</code>, "
-                    b"or the <code>ADMIN_PASS</code> variable - then restart the container. The "
-                    b"default/empty password is rejected on purpose.</p></div></body></html>")
-            self.send_bytes(body, "text/html; charset=utf-8", 503)
+    # ---- login -----------------------------------------------------------------
+
+    def _client_ip(self):
+        return self.client_address[0] if self.client_address else ""
+
+    def _cookie(self, name):
+        return admin_auth.parse_cookies(self.headers.get("Cookie")).get(name, "")
+
+    def _secure(self):
+        return admin_auth.is_https(self.headers)
+
+    def _redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self._security_headers()
+        self.end_headers()
+
+    def _start_session(self):
+        token, csrf, max_age = SESSIONS.create(ADMIN_USER, _admin_pass(), self._remember)
+        self._extra_headers = [("Set-Cookie", c) for c in
+                               admin_auth.session_cookies(token, csrf, max_age, self._secure())]
+
+    def _send_locked(self):
+        body = (b"<html><body style='font-family:sans-serif;background:#111;color:#eee;"
+                b"display:flex;align-items:center;justify-content:center;height:100vh'>"
+                b"<div style='max-width:540px'><h2>&#128274; Admin WebUI is locked</h2>"
+                b"<p>Set a real admin password - <code>admin_pass</code> in "
+                b"<code>/config/secrets.json</code>, a Docker secret <code>admin_pass</code>, "
+                b"or the <code>ADMIN_PASS</code> variable - then restart the container. The "
+                b"default/empty password is rejected on purpose.</p></div></body></html>")
+        self.send_bytes(body, "text/html; charset=utf-8", 503)
+
+    def _send_too_many(self, wait):
+        self._extra_headers = [("Retry-After", str(int(wait) + 1))]
+        self.send_json({"ok": False, "error": "too many failed logins - try again later",
+                        "message": "Too many wrong logins from this device. Wait 10 minutes and try again."}, 429)
+
+    def check_auth(self, page=False):
+        ok = self._check_auth(page)
+        if not ok and self.command == "POST":
+            # The body was not read: close so keep-alive cannot desync.
+            self.close_connection = True
+        return ok
+
+    def _check_auth(self, page=False):
+        """Lets the request through, or answers it (login page, 401, 403, 429).
+
+        Every route except /api/health, /login and /api/auth/login goes
+        through here. For POSTs it also refuses cross-site requests and, for a
+        browser session, a missing or wrong CSRF token."""
+        self._auth_via = None
+        self._session = None
+        post = self.command == "POST"
+        if (admin_auth.cross_site(self.headers) if post else admin_auth.cross_site_read(self.headers)):
+            self.send_json({"ok": False, "error": "cross-site request refused"}, 403)
             return False
+        if LOGIN_DISABLED:
+            self._auth_via = "disabled"
+            return True
+        if not password_is_usable():
+            self._send_locked()
+            return False
+        token = self._cookie(admin_auth.SESSION_COOKIE)
+        if token:
+            sess = SESSIONS.check(token, ADMIN_USER, _admin_pass())
+            if sess is not None:
+                if post and not admin_auth.tokens_equal(
+                        self.headers.get(admin_auth.CSRF_HEADER, ""), sess["csrf"]):
+                    self.send_json({"ok": False, "error": "security token missing or out of date - reload the page"}, 403)
+                    return False
+                self._auth_via, self._session = "session", sess
+                self._remember = sess["remember"]
+                return True
         header = self.headers.get("Authorization", "")
         if header.startswith("Basic "):
+            ip = self._client_ip()
+            wait = LOGIN_LIMITER.blocked(ip)
+            if wait > 0:
+                self._send_too_many(wait)
+                return False
+            good = False
             try:
                 decoded = base64.b64decode(header[6:], validate=True).decode("utf-8")
                 user, _, password = decoded.partition(":")
-                user_ok = hmac.compare_digest(user.encode(), ADMIN_USER.encode())
-                pass_ok = hmac.compare_digest(password.encode(), _admin_pass().encode())
-                if user_ok and pass_ok:
-                    return True
+                good = admin_auth.credentials_match(user, password, ADMIN_USER, _admin_pass())
             except (ValueError, UnicodeDecodeError):
                 pass
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="VantageCam Admin"')
-        self.send_header("Content-Length", "0")
-        self._security_headers()
-        self.end_headers()
+            if good:
+                LOGIN_LIMITER.ok(ip)
+                self._auth_via = "basic"
+                return True
+            LOGIN_LIMITER.fail(ip)
+        if token:
+            self._extra_headers = [("Set-Cookie", c) for c in admin_auth.clear_cookies(self._secure())]
+        if page:
+            self._redirect("/login?next=" + quote(admin_auth.safe_next(urlparse(self.path).path), safe="/"))
+        else:
+            # No WWW-Authenticate on purpose: that is what made browsers pop up
+            # their own login box. The page sends people to /login instead.
+            self.send_json({"error": "login required", "login": True}, 401)
         return False
+
+    def _serve_login_page(self):
+        if LOGIN_DISABLED:
+            self._redirect("/")
+            return
+        if not password_is_usable():
+            self._send_locked()
+            return
+        token = self._cookie(admin_auth.SESSION_COOKIE)
+        if token and SESSIONS.check(token, ADMIN_USER, _admin_pass()) is not None:
+            query = parse_qs(urlparse(self.path).query)
+            self._redirect(admin_auth.safe_next((query.get("next") or ["/"])[0]))
+            return
+        html, csp = login_page()
+        if html is None:
+            self.send_json({"error": "login.html not found"}, 500)
+            return
+        self.send_bytes(html, "text/html; charset=utf-8", csp=csp)
+
+    def _handle_login(self):
+        self.close_connection = True    # one login per connection; rejects skip the body
+        if admin_auth.cross_site(self.headers):
+            self.send_json({"ok": False, "message": "cross-site request refused"}, 403)
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self.send_json({"ok": False, "message": "send application/json"}, 415)
+            return
+        if LOGIN_DISABLED:
+            self.send_json({"ok": True, "message": "login is turned off (DISABLE_LOGIN)"})
+            return
+        if not password_is_usable():
+            self._send_locked()
+            return
+        ip = self._client_ip()
+        wait = LOGIN_LIMITER.blocked(ip)
+        if wait > 0:
+            self._send_too_many(wait)
+            return
+        body = self._read_body(limit=8 * 1024)
+        try:
+            req = json.loads(body or b"{}")
+        except ValueError:
+            req = None
+        if not isinstance(req, dict):
+            self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+            return
+        user, password = req.get("user"), req.get("password")
+        if not isinstance(user, str) or not isinstance(password, str) or \
+                not admin_auth.credentials_match(user.strip(), password, ADMIN_USER, _admin_pass()):
+            LOGIN_LIMITER.fail(ip)
+            log(f"Failed admin login from {ip}")
+            self.send_json({"ok": False, "message": "Wrong user name or password."}, 401)
+            return
+        LOGIN_LIMITER.ok(ip)
+        # Any session this browser had is dropped: a fresh token every login.
+        SESSIONS.revoke(self._cookie(admin_auth.SESSION_COOKIE))
+        self._remember = req.get("remember") is True
+        self._start_session()
+        log(f"Admin logged in from {ip}")
+        self.send_json({"ok": True, "user": ADMIN_USER})
+
+    def _handle_logout(self):
+        SESSIONS.revoke(self._cookie(admin_auth.SESSION_COOKIE))
+        self._extra_headers = [("Set-Cookie", c) for c in admin_auth.clear_cookies(self._secure())]
+        self.send_json({"ok": True})
 
     # ---- GET -----------------------------------------------------------------
 
+    def _reset_request(self):
+        self._extra_headers = []
+        self._auth_via = None
+        self._session = None
+        self._remember = False
+
     def do_GET(self):
+        self._reset_request()
         try:
             self._route_get()
         except (BrokenPipeError, ConnectionResetError):
@@ -1667,11 +1861,18 @@ class AdminHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             self.send_json({"status": "ok"})
             return
-        if not self.check_auth():
+        if path == "/login":
+            self._serve_login_page()
+            return
+        if not self.check_auth(page=path in ("/", "/index.html")):
             return
 
         if path in ("/", "/index.html"):
             self._serve_ui()
+        elif path == "/api/auth/session":
+            self.send_json({"user": ADMIN_USER, "via": self._auth_via,
+                            "login_disabled": LOGIN_DISABLED,
+                            "remember": bool(self._session and self._session.get("remember"))})
         elif path == "/api/status":
             self.send_json(build_status())
         elif path == "/api/secrets":
@@ -1882,6 +2083,7 @@ class AdminHandler(BaseHTTPRequestHandler):
     # ---- POST ----------------------------------------------------------------
 
     def do_POST(self):
+        self._reset_request()
         try:
             self._route_post()
         except (BrokenPipeError, ConnectionResetError):
@@ -1906,11 +2108,17 @@ class AdminHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length) if length else b""
 
     def _route_post(self):
-        if not self.check_auth():
-            return
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+        if path == "/api/auth/login":
+            self._handle_login()
+            return
+        if not self.check_auth():
+            return
+        if path == "/api/auth/logout":
+            self._handle_logout()
+            return
 
         if path == "/api/secrets":
             # JSON only: a cross-site HTML form cannot send application/json
@@ -1927,7 +2135,13 @@ class AdminHandler(BaseHTTPRequestHandler):
             if not isinstance(req, dict):
                 self.send_json({"ok": False, "message": "invalid JSON"}, 400)
                 return
-            ok, msg, status = replace_secret(str(req.get("name", "")), req.get("value"))
+            name = str(req.get("name", ""))
+            ok, msg, status = replace_secret(name, req.get("value"))
+            if ok and name == "admin_pass" and self._auth_via == "session":
+                # Every session ends with the old password; keep this browser
+                # logged in with a fresh one.
+                SESSIONS.revoke(self._cookie(admin_auth.SESSION_COOKIE))
+                self._start_session()
             self.send_json({"ok": ok, "message": msg, **secrets_view()}, status)
             return
         if path == "/api/preview/start":
@@ -2594,7 +2808,10 @@ def main():
     server = ThreadingHTTPServer((ADMIN_BIND, ADMIN_PORT), AdminHandler)
     server.daemon_threads = True
     log(f"Admin WebUI listening on {ADMIN_BIND}:{ADMIN_PORT}")
-    if not password_is_usable():
+    if LOGIN_DISABLED:
+        log("WARNING: DISABLE_LOGIN=true - the Admin WebUI has NO login. Anyone who can "
+            "reach this port controls the stream. Keep it off any network you do not trust.")
+    elif not password_is_usable():
         log("WARNING: ADMIN_PASS is empty or a known default - the WebUI will "
             "refuse all requests until a real password is set.")
     if not shutil.which("ffmpeg"):

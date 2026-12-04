@@ -33,6 +33,10 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, obj{"status": "ok"}, 200)
 		return
 	}
+	if path == "/login" {
+		s.serveLogin(w, r)
+		return
+	}
 	if isSetupPath(path) {
 		s.handleSetup(w, r)
 		return
@@ -45,12 +49,16 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request) {
 		sendBytes(w, nil, "text/plain", 302, "")
 		return
 	}
-	if !s.checkAuth(w, r) {
+	via, sess := s.authenticate(w, r)
+	if via == viaNone {
 		return
 	}
 	switch {
 	case path == "/" || path == "/index.html":
 		s.serveUI(w)
+	case path == "/api/auth/session":
+		sendJSON(w, obj{"user": s.adminUser(), "via": string(via), "login_disabled": s.loginDisabled(),
+			"remember": sess != nil && sess.Remember}, 200)
 	case path == "/api/encoder":
 		sendJSON(w, s.encoderView(), 200)
 	case path == "/api/status":
@@ -440,12 +448,19 @@ func (s *Server) routePost(w http.ResponseWriter, r *http.Request) {
 		s.handleSetup(w, r)
 		return
 	}
-	if !s.checkAuth(w, r) {
+	if r.URL.Path == "/api/auth/login" {
+		s.handleLogin(w, r)
+		return
+	}
+	via, _ := s.authenticate(w, r)
+	if via == viaNone {
 		return
 	}
 	path, query := r.URL.Path, r.URL.Query()
 	ctx := r.Context()
 	switch {
+	case path == "/api/auth/logout":
+		s.handleLogout(w, r)
 	case path == "/api/secrets":
 		// JSON only: a cross-site form cannot send application/json without
 		// a CORS preflight, which this server never grants.
@@ -460,7 +475,13 @@ func (s *Server) routePost(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, obj{"ok": false, "message": "invalid JSON"}, 400)
 			return
 		}
-		ok, msg, status := s.replaceSecret(str(req["name"]), req["value"])
+		name := str(req["name"])
+		ok, msg, status := s.replaceSecret(name, req["value"])
+		if ok && name == "admin_pass" && via == viaSession {
+			// Every session ends with the old password; keep this browser
+			// logged in with a fresh one.
+			s.startSession(w, r, false)
+		}
 		sendJSON(w, merge(obj{"ok": ok, "message": msg}, s.secretsView()), status)
 	case path == "/api/encoder":
 		s.handleEncoderPost(w, r)

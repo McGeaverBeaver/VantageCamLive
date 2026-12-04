@@ -138,15 +138,6 @@ func localRequest(r *http.Request) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// sameOrigin rejects cross-site POSTs: a browser always sends Origin on them.
-func sameOrigin(r *http.Request) bool {
-	o := r.Header.Get("Origin")
-	if o == "" || o == "null" {
-		return o == ""
-	}
-	return o == "http://"+r.Host || o == "https://"+r.Host
-}
-
 const firstRunRemotePage = "<html><body style='font-family:sans-serif;background:#111;color:#eee;" +
 	"display:flex;align-items:center;justify-content:center;height:100vh'>" +
 	"<div style='max-width:540px'><h2>&#128274; VantageCam Live is not set up yet</h2>" +
@@ -190,7 +181,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, obj{"ok": false, "message": "send application/json"}, 415)
 			return
 		}
-		if !sameOrigin(r) {
+		if crossSite(r) {
 			sendJSON(w, obj{"ok": false, "message": "cross-site request refused"}, 403)
 			return
 		}
@@ -393,6 +384,9 @@ func (s *Server) setupPassword(w http.ResponseWriter, r *http.Request) {
 	s.userName = user
 	s.userMu.Unlock()
 	s.clearSetupCode() // the login protects the wizard from now on
+	if !s.loginDisabled() {
+		s.startSession(w, r, false) // whoever created the login is logged in with it
+	}
 	s.log("Setup wizard: admin login saved for " + user)
 	sendJSON(w, obj{"ok": true, "user": user, "message": "Login saved"}, 200)
 }

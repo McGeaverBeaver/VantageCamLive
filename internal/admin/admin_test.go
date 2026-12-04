@@ -137,7 +137,8 @@ func TestLockedWithoutRealPassword(t *testing.T) {
 func TestAuthAndHeaders(t *testing.T) {
 	_, _, h := newServer(t, pass)
 	rec, _ := do(t, h, "GET", "/api/status", "", false, "")
-	if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") == "" {
+	// No WWW-Authenticate: that is what made browsers show their popup.
+	if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("%d", rec.Code)
 	}
 	rec, _ = do(t, h, "GET", "/", "", true, "")

@@ -211,7 +211,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  let AUTH = null;          // set after the login is created in this page
   let ST = {};              // /api/setup/state
   const W = { net: 'local', lat: '', lon: '', tz: '', place: '', encoder: '' };
   const sections = [...document.querySelectorAll('section.card')];
@@ -219,7 +218,10 @@
 
   async function api(path, body, method) {
     const opt = { method: method || (body === undefined ? 'GET' : 'POST'), headers: {}, credentials: 'same-origin' };
-    if (AUTH) opt.headers['Authorization'] = AUTH;
+    // Creating the login also logs this browser in (session cookie); every
+    // POST then carries the session's CSRF token.
+    const m = document.cookie.match(/(?:^|;\s*)vcl_csrf=([^;]*)/);
+    if (m && opt.method !== 'GET') opt.headers['X-CSRF-Token'] = decodeURIComponent(m[1]);
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch(path, opt);
     let j = {};
@@ -261,7 +263,6 @@
     busy(msg, 'Saving...');
     const r = await api('/api/setup/password', { user, password: p1 });
     if (!r.ok) return say(msg, 'bad', r.message || r.error || 'Not saved');
-    AUTH = 'Basic ' + btoa(unescape(encodeURIComponent(r.user + ':' + p1)));
     say(msg, 'ok', 'Login saved.');
     await load();
     go(1);

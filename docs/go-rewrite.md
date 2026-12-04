@@ -96,7 +96,12 @@ Windows, `VANTAGECAM_CONFIG_DIR` overrides both.
   which creates the login; from any other machine the page stays locked until
   then. After that the wizard needs the login like every other page.
   `SETUP_WIZARD=true` turns the wizard on elsewhere (it is off in Docker).
-- Ten wrong logins from one address within ten minutes block that address
-  for ten minutes (Go version only).
+- Login page and sessions (`internal/admin/auth.go`, same rules and same
+  `admin_sessions.json` as `admin_auth.py`): no Basic-auth popup, HttpOnly
+  SameSite=Strict session cookie, CSRF token on POSTs, cross-site requests
+  refused, ten wrong logins from one address within ten minutes block that
+  address for ten minutes. Creating the login in the setup wizard logs that
+  browser in. `DISABLE_LOGIN=true` (environment or `settings.env`) is the only
+  way to turn the login off.
 - Encoders on Windows: NVIDIA NVENC, Intel Quick Sync (via Direct3D 11, needed
   inside a service), AMD AMF, CPU x264. Plan: `https://claude.ai/artifact/DajgffdEN7QMfqWpPNQpwY`.

@@ -71,6 +71,8 @@ COPY audio_api.py /audio_api.py
 COPY watchdog.py /watchdog.py
 COPY admin_api.py /admin_api.py
 COPY admin_ui.html /admin_ui.html
+COPY internal/admin/login.html /login.html
+COPY admin_auth.py /admin_auth.py
 COPY overlay_layout.py /overlay_layout.py
 COPY lake_facts.py /lake_facts.py
 COPY chat_game.py /chat_game.py

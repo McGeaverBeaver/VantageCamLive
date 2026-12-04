@@ -2,16 +2,14 @@
 //
 // It serves admin_ui.html unchanged and answers the same /api routes with the
 // same JSON, so the page works against either version. Security is the same
-// too: HTTP Basic auth against ADMIN_USER and the admin_pass secret
-// (timing-safe), a locked page while the password is empty or a shipped
+// too: a login page and sessions (auth.go) against ADMIN_USER and the
+// admin_pass secret, a locked page while the password is empty or a shipped
 // default, no CORS, a strict CSP, and every JSON answer passed through the
 // redactor so no credential can leave in an error message or state file.
 package admin
 
 import (
 	"context"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,8 +80,10 @@ type Config struct {
 	PreviewQuality  int
 	PreviewIdle     time.Duration
 	PreviewLowCPU   bool
-	FFmpeg          string
-	YouTubeURL      string
+	// LoginDisabled (DISABLE_LOGIN=true) serves the page with no login.
+	LoginDisabled bool
+	FFmpeg        string
+	YouTubeURL    string
 	// Getenv reads values shown on the Config page (os.Getenv by default).
 	Getenv func(string) string
 }
@@ -129,6 +129,7 @@ func configFrom(get func(string) string, ffmpeg string) Config {
 		PreviewQuality:  envInt(get, "PREVIEW_QUALITY", 6, 2, 31),
 		PreviewIdle:     time.Duration(envInt(get, "PREVIEW_IDLE_TIMEOUT", 120, 15, 1<<30)) * time.Second,
 		PreviewLowCPU:   is("PREVIEW_LOW_CPU", "false"),
+		LoginDisabled:   LoginDisabled(get),
 		FFmpeg:          ffmpeg,
 		YouTubeURL:      envOr(get, "YOUTUBE_URL", "rtmp://a.rtmp.youtube.com/live2"),
 		Getenv:          get,
@@ -185,6 +186,7 @@ type Server struct {
 	encMu     sync.Mutex
 	encChoice string // encoder choice in force; read from the settings on first use
 	lockout   loginLimiter
+	sessions  *sessionStore
 
 	initOnce  sync.Once
 	ctx       context.Context
@@ -246,6 +248,7 @@ func (s *Server) init(ctx context.Context) {
 		s.snap = &snapshotter{s: s}
 		s.preview = newPreview(s)
 		s.metrics = &Metrics{s: s}
+		s.sessions = newSessionStore(filepath.Join(s.Dir, sessionsFile), s.now)
 	})
 }
 
@@ -280,7 +283,9 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log("Admin WebUI listening on " + addr)
-	if !s.PasswordUsable() {
+	if s.loginDisabled() {
+		s.log("WARNING: DISABLE_LOGIN=true - the admin page has NO login. Anyone who can reach this port controls the stream. Keep it off any network you do not trust.")
+	} else if !s.PasswordUsable() {
 		s.log("WARNING: ADMIN_PASS is empty or a known default - the WebUI will refuse all requests until a real password is set.")
 	}
 	go func() {
@@ -300,6 +305,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 func securityHeaders(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("X-Frame-Options", "DENY")
 	// strict-origin-when-cross-origin, not no-referrer: YouTube refuses to
 	// play an embed whose page sends no Referer (player error 153).
@@ -308,7 +314,8 @@ func securityHeaders(h http.Header) {
 		"default-src 'self'; img-src 'self' data: https://i.ytimg.com; "+
 			"style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "+
 			"connect-src 'self'; "+
-			"frame-src https://www.youtube-nocookie.com https://www.youtube.com")
+			"frame-src https://www.youtube-nocookie.com https://www.youtube.com; "+
+			"frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 }
 
 // toPlain turns typed values into maps and slices so the redactor can walk them.
@@ -390,40 +397,6 @@ const lockedPage = "<html><body style='font-family:sans-serif;background:#111;co
 	"<code>/config/secrets.json</code>, a Docker secret <code>admin_pass</code>, " +
 	"or the <code>ADMIN_PASS</code> variable - then restart the container. The " +
 	"default/empty password is rejected on purpose.</p></div></body></html>"
-
-func (s *Server) checkAuth(w http.ResponseWriter, r *http.Request) bool {
-	if !s.PasswordUsable() {
-		sendBytes(w, []byte(lockedPage), "text/html; charset=utf-8", 503, "")
-		return false
-	}
-	ip := remoteIP(r)
-	if wait := s.lockout.blocked(ip, s.now()); wait > 0 {
-		h := w.Header()
-		h.Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		sendJSON(w, obj{"error": "too many failed logins - try again later"}, 429)
-		return false
-	}
-	if hdr := r.Header.Get("Authorization"); strings.HasPrefix(hdr, "Basic ") {
-		good := false
-		if dec, err := base64.StdEncoding.DecodeString(hdr[6:]); err == nil {
-			user, pass, _ := strings.Cut(string(dec), ":")
-			userOK := subtle.ConstantTimeCompare([]byte(user), []byte(s.adminUser())) == 1
-			passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(s.secret("admin_pass"))) == 1
-			good = userOK && passOK
-		}
-		if good {
-			s.lockout.ok(ip)
-			return true
-		}
-		s.lockout.fail(ip, s.now())
-	}
-	h := w.Header()
-	h.Set("WWW-Authenticate", `Basic realm="VantageCam Admin"`)
-	h.Set("Content-Length", "0")
-	securityHeaders(h)
-	w.WriteHeader(401)
-	return false
-}
 
 // readBody returns nil when the body is over limit (the caller answers 413
 // or 400 as the Python server did).

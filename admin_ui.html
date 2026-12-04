@@ -36,6 +36,14 @@
   .pill.live { background: rgba(63,185,80,.15); color: var(--green); border-color: var(--green); }
   .pill.warn { background: rgba(210,153,34,.15); color: var(--orange); border-color: var(--orange); }
   .pill.err  { background: rgba(248,81,73,.15); color: var(--red); border-color: var(--red); }
+  #pillNoLogin { flex: none; }
+  .logout {
+    flex: none; display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 6px 12px;
+    border-radius: 7px; border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    font-size: 13px; cursor: pointer;
+  }
+  .logout:hover { border-color: var(--accent); }
+  @media (max-width: 700px) { .logout .lbl { display: none; } }
 
   /* ---------- sidebar ---------- */
   nav#sidebar {
@@ -525,6 +533,8 @@
     <span class="pill" id="pillMode">…</span>
     <span class="pill" id="pillAudio">…</span>
   </a>
+  <span class="pill err" id="pillNoLogin" hidden title="DISABLE_LOGIN=true: anyone who can reach this page controls the stream">Login off</span>
+  <button class="logout" id="btnLogout" type="button" hidden title="Log out"><span aria-hidden="true">&#x21AA;</span><span class="lbl"> Log out</span></button>
 </header>
 <nav id="sidebar"></nav>
 <nav id="tabbar"></nav>
@@ -1233,6 +1243,38 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+
+// ---------- login session ----------
+// Every POST carries the CSRF token from the vcl_csrf cookie, and any answer
+// that says the login is missing or over sends the browser to /login.
+function cookieValue(name) {
+  const m = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
+  return m ? decodeURIComponent(m[1]) : "";
+}
+let sentToLogin = false;
+function goToLogin() {
+  if (sentToLogin) return;
+  sentToLogin = true;
+  location.replace("/login?next=" + encodeURIComponent("/" + location.hash));
+}
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  init = Object.assign({ credentials: "same-origin" }, init || {});
+  const method = String(init.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    const h = new Headers(init.headers || {});
+    const token = cookieValue("vcl_csrf");
+    if (token) h.set("X-CSRF-Token", token);
+    init.headers = h;
+  }
+  const res = await nativeFetch(input, init);
+  if (res.status === 401) {
+    let body = null;
+    try { body = await res.clone().json(); } catch (e) {}
+    if (body && body.login) goToLogin();
+  }
+  return res;
+};
 let statusData = null, previewActive = false;
 let currentSlot = "topleft", currentMode = "DAY", toastTimer = null;
 const loaded = {};   // per-view lazy-load flags
@@ -1245,6 +1287,19 @@ function toast(msg, isError) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 3800);
 }
+(async () => {
+  try {
+    const s = await api("/api/auth/session");
+    $("pillNoLogin").hidden = !s.login_disabled;
+    $("btnLogout").hidden = s.via !== "session";
+  } catch (e) {}
+})();
+$("btnLogout").addEventListener("click", async () => {
+  try { await fetch("/api/auth/logout", { method: "POST" }); } catch (e) {}
+  sentToLogin = true;
+  location.replace("/login");
+});
+
 async function api(path, opts) {
   const res = await fetch(path, opts);
   let data = null;
@@ -2503,7 +2558,7 @@ $("tblSecrets").addEventListener("click", async (ev) => {
   if (t.dataset.secSave) {
     const name = t.dataset.secSave, input = $("secIn-" + name), value = input.value;
     if (!value && !confirm("Clear " + name + "? Features that need it will stop working.")) return;
-    if (name === "admin_pass" && !confirm("Change the WebUI password? Your browser will ask you to log in again.")) return;
+    if (name === "admin_pass" && !confirm("Change the WebUI password? Every other device will have to log in again.")) return;
     t.disabled = true;
     try {
       const d = await api("/api/secrets", { method: "POST", headers: { "Content-Type": "application/json" },

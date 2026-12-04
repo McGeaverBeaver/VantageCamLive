@@ -126,6 +126,11 @@ services:
       # Unset = no auth, so keep port 9998 on your LAN.
       #   (key -> secret "audio_api_key")
 
+      # --- ADMIN LOGIN ---
+      # The WebUI has a login page (ADMIN_USER + secret admin_pass). Only turn
+      # it off when a reverse proxy in front already asks for its own login:
+      # - DISABLE_LOGIN=true
+
       # --- DEBUGGING ---
       # - WEATHER_DEBUG=true
       

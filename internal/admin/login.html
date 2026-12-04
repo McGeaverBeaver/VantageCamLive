@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="referrer" content="same-origin">
+<title>Log in · VantageCam Admin</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2129; --border: #2d333b;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --green: #3fb950; --red: #f85149;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  main { width: 100%; max-width: 380px; }
+  .brand { display: flex; align-items: center; justify-content: center; gap: 8px;
+           font-size: 18px; font-weight: 600; margin-bottom: 18px; }
+  .brand span { color: var(--accent); }
+  form { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .lead { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
+  label.f { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  input[type=text], input[type=password] {
+    width: 100%; font-size: 16px; padding: 11px 12px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+  .pw { position: relative; }
+  .pw input { padding-right: 64px; }
+  .pw button { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+               background: none; border: 0; color: var(--accent); font-size: 13px; padding: 8px; cursor: pointer; }
+  .remember { display: flex; align-items: center; gap: 10px; margin: 16px 0 4px; font-size: 14px; cursor: pointer; }
+  .remember input { width: 18px; height: 18px; accent-color: var(--accent); }
+  .msg { min-height: 22px; margin-top: 12px; font-size: 14px; color: var(--red); }
+  button.go {
+    width: 100%; margin-top: 6px; font-size: 16px; font-weight: 600; padding: 12px;
+    border: 0; border-radius: 8px; background: #238636; color: #fff; cursor: pointer;
+  }
+  button.go:disabled { opacity: .6; cursor: default; }
+  .foot { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">&#128249; VantageCam <span>Admin</span></div>
+  <form id="f" novalidate>
+    <h1>Log in</h1>
+    <p class="lead">Use the admin user name and password for this camera.</p>
+    <label class="f" for="user">User name</label>
+    <input type="text" id="user" name="username" autocomplete="username" autocapitalize="none"
+           spellcheck="false" maxlength="100" required autofocus>
+    <label class="f" for="password">Password</label>
+    <div class="pw">
+      <input type="password" id="password" name="password" autocomplete="current-password" maxlength="512" required>
+      <button type="button" id="show" aria-label="Show password">Show</button>
+    </div>
+    <label class="remember"><input type="checkbox" id="remember"> Keep me signed in on this device</label>
+    <div class="msg" id="msg" role="alert" aria-live="polite"></div>
+    <button class="go" id="go" type="submit">Log in</button>
+  </form>
+  <p class="foot">Forgot the password? Reset the <code>admin_pass</code> secret on the machine that runs VantageCam Live.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  function nextTarget() {
+    var n = new URLSearchParams(location.search).get("next") || "/";
+    // Only a path on this site, never another host.
+    if (!/^\/(?![\/\\])/.test(n) || /[\r\n\t\\]/.test(n)) n = "/";
+    // A link to a page (/#youtube) keeps its page after the login.
+    if (n.indexOf("#") < 0 && /^#[A-Za-z0-9_-]{1,40}$/.test(location.hash)) n += location.hash;
+    return n;
+  }
+  $("show").addEventListener("click", function () {
+    var p = $("password"), shown = p.type === "text";
+    p.type = shown ? "password" : "text";
+    this.textContent = shown ? "Show" : "Hide";
+    this.setAttribute("aria-label", shown ? "Show password" : "Hide password");
+  });
+  $("f").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var user = $("user").value.trim(), pass = $("password").value;
+    if (!user || !pass) { $("msg").textContent = "Enter your user name and password."; return; }
+    $("go").disabled = true; $("msg").textContent = "";
+    fetch("/api/auth/login", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user: user, password: pass, remember: $("remember").checked })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { r: r, j: j }; });
+    }).then(function (x) {
+      if (x.r.ok && x.j.ok) { location.replace(nextTarget()); return; }
+      $("msg").textContent = x.j.message || x.j.error || ("Login failed (HTTP " + x.r.status + ").");
+      $("password").value = ""; $("password").focus();
+      $("go").disabled = false;
+    }).catch(function () {
+      $("msg").textContent = "Could not reach the camera server. Check the connection and try again.";
+      $("go").disabled = false;
+    });
+  });
+})();
+</script>
+</body>
+</html>
