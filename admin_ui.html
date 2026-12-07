@@ -1380,7 +1380,8 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
       <div class="panel-head"><h2>Keys &amp; passwords</h2><span class="spacer"></span><span class="muted" id="secStore"></span></div>
       <div class="panel-body">
         <p class="muted" style="margin:0 0 10px">For safety, a saved key or password is never shown again, not even to you. To change one, press <b>Change</b> and type the new value.
-          <span style="display:block;margin-top:4px">They are kept in <code>/config/secrets.json</code>, readable only by the app, or in Docker secrets.</span></p>
+          <span style="display:block;margin-top:4px">They are kept in <code>/config/secrets.json</code>, readable only by the app, or in Docker secrets.</span>
+          <span style="display:block;margin-top:4px">Not sure where to get a key, or what it is for? <a href="https://github.com/McGeaverBeaver/VantageCamLive/blob/main/docs/keys.md" target="_blank" rel="noopener noreferrer">See the keys guide</a>. More help: <a href="https://github.com/McGeaverBeaver/VantageCamLive/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">all guides</a>.</span></p>
         <table class="kv sec-table" id="tblSecrets"></table>
         <div id="secEnvWarn" class="muted" style="display:none;margin-top:10px;color:var(--amber,#d29922)"></div>
       </div>
@@ -1496,7 +1497,7 @@ const lastPage = {};
     ? `<button class="nav-item top" data-view="${sec.pages[0][0]}"><span class="ico">${sec.ico}</span> ${sec.label}<span class="dot"></span></button>`
     : `<div class="nav-sep"><span class="ico">${sec.ico}</span> ${sec.label}</div>` +
       sec.pages.map(pg => `<button class="nav-item" data-view="${pg[0]}">${pg[1]}<span class="dot"></span></button>`).join("")
-  ).join("") + '<div id="navFooter">VantageCam Live<br>by <a href="https://cooksbaylabs.dev" target="_blank" rel="noopener">Cook&rsquo;s Bay Labs</a></div>';
+  ).join("") + '<div id="navFooter">VantageCam Live<br>by <a href="https://cooksbaylabs.dev" target="_blank" rel="noopener">Cook&rsquo;s Bay Labs</a><br><a href="https://github.com/McGeaverBeaver/VantageCamLive/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">Help &amp; guides</a></div>';
   $("tabbar").innerHTML = SECTIONS.map(sec =>
     `<button class="tab" data-section="${sec.id}"><span class="tico">${sec.ico}</span><span>${sec.label}</span><span class="dot"></span></button>`).join("");
   document.querySelectorAll("#sidebar .nav-item").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));

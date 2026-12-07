@@ -22,6 +22,8 @@ import (
 
 const windowTitle = "VantageCam Live"
 
+const helpURL = "https://github.com/McGeaverBeaver/VantageCamLive/blob/main/docs/windows.md"
+
 var (
 	user32            = windows.NewLazySystemDLL("user32.dll")
 	procFindWindowW   = user32.NewProc("FindWindowW")
@@ -174,6 +176,7 @@ func trayReady() {
 	systray.AddSeparator()
 	folder := systray.AddMenuItem("Open data folder", paths.ConfigDir())
 	logItem := systray.AddMenuItem("Open log", "vantagecam.log")
+	help := systray.AddMenuItem("Help and guides", "Opens the Windows guide in your browser")
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Close tray icon", "The broadcast keeps running; opening VantageCam Live brings the icon back")
 	systray.SetOnTapped(func() { runSelf(false, "window") })
@@ -220,6 +223,8 @@ func trayReady() {
 				shellOpen(paths.ConfigDir())
 			case <-logItem.ClickedCh:
 				shellOpen(paths.Config("vantagecam.log"))
+			case <-help.ClickedCh:
+				shellOpen(helpURL)
 			case <-quit.ClickedCh:
 				systray.Quit()
 				return

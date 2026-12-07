@@ -25,6 +25,16 @@ Transform a standard security camera feed into a professional broadcast without 
 - 🛡️ **Self-Healing** — Detects failures and auto-recovers with Discord notifications
 - 📺 **Never Goes Offline** — "We'll Be Right Back" screen keeps YouTube alive during camera outages
 
+### 🪟 Windows: installer and setup wizard
+
+No Docker needed. Run the installer, follow the seven-step setup wizard (it finds your camera and tests the PC's graphics card), and the stream starts with Windows from then on.
+
+- **[Windows user guide](docs/windows.md)**: install, the wizard, and how-to steps for everyday tasks
+- **[Keys guide](docs/keys.md)**: how to get a YouTube stream key, the optional YouTube sign-in (YouTube Data API), a Google Gemini key and the rest, with what each one unlocks
+- **[Reset your password](docs/reset-password.md)**: for Windows, Linux and Docker
+
+*(New: runs the Go version, still being proven on real hardware. Until a release carries the installer, test builds are on the [Windows installer builds](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/windows-build.yml) page.)*
+
 ### 🍓 Raspberry Pi and Linux: one command
 
 No Docker needed. On a Raspberry Pi or any Linux machine, run this in a terminal, press Enter for port 80, then open the address it prints on your phone to finish setup:
@@ -39,6 +49,7 @@ Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *
 
 ## 📋 Table of Contents
 
+- [Guides: Windows, keys, password reset, Linux](docs/README.md)
 - [Key Features](#-key-features)
 - [Secrets](#-secrets)
 - [What's New in v2.16.0](#-whats-new-in-v2160)
@@ -1351,6 +1362,9 @@ The webhook URL itself is the secret `discord_webhook_url` (WebUI → Settings �
 ## 🔑 YouTube API Setup Guide
 
 The YouTube API enables automatic stream visibility restoration after recovery.
+
+> A longer, step-by-step version in plain language, including what the API unlocks and the
+> "sign-in stops working after 7 days" trap, is in the [Keys guide](docs/keys.md#youtube-sign-in-youtube-data-api).
 
 ### Step 1: Create OAuth Credentials
 

@@ -19,6 +19,7 @@ package admin
 //   - DISABLE_LOGIN=true is the only way to switch the login off.
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +42,34 @@ import (
 )
 
 //go:embed login.html
-var loginPage []byte
+var loginPageRaw []byte
+
+// loginPage is login.html with its "how to reset it" link pointed at the
+// part of the guide for this kind of install.
+var loginPage = loginPageFor(loginPageRaw, installKind())
+
+const resetGuide = `docs/reset-password.md"`
+
+// loginPageFor adds #kind (windows, linux or docker) to the reset-guide link.
+func loginPageFor(page []byte, kind string) []byte {
+	if kind == "" {
+		return page
+	}
+	return bytes.Replace(page, []byte(resetGuide), []byte(resetGuide[:len(resetGuide)-1]+"#"+kind+`"`), 1)
+}
+
+func installKind() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "windows"
+	case "linux":
+		if _, err := os.Stat("/.dockerenv"); err == nil {
+			return "docker"
+		}
+		return "linux"
+	}
+	return ""
+}
 
 const (
 	sessionCookie = "vcl_session"

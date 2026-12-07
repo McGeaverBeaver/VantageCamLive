@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -298,5 +299,34 @@ func TestWizardLoginStartsSession(t *testing.T) {
 	// Without a session the wizard page now goes to the login page.
 	if rec := local(t, h, "GET", "/setup", "", true, nil); rec.Code != 302 || !strings.HasPrefix(rec.Header().Get("Location"), "/login") {
 		t.Fatalf("wizard without session: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestLoginPageLinksToTheResetGuide(t *testing.T) {
+	const link = `/docs/reset-password.md"`
+	if !bytes.Contains(loginPageRaw, []byte(link)) {
+		t.Fatal("login.html lost its link to docs/reset-password.md")
+	}
+	for _, kind := range []string{"windows", "linux", "docker"} {
+		page := loginPageFor(loginPageRaw, kind)
+		if !bytes.Contains(page, []byte(`/docs/reset-password.md#`+kind+`"`)) {
+			t.Errorf("%s: link does not point at #%s", kind, kind)
+		}
+		if bytes.Contains(page, []byte(link)) {
+			t.Errorf("%s: plain link left behind", kind)
+		}
+	}
+	if !bytes.Equal(loginPageFor(loginPageRaw, ""), loginPageRaw) {
+		t.Error("unknown install kind should leave the page alone")
+	}
+	// The guide has the heading each link jumps to.
+	guide, err := os.ReadFile("../../docs/reset-password.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"\n## Windows\n", "\n## Linux\n", "\n## Docker\n"} {
+		if !bytes.Contains(guide, []byte(h)) {
+			t.Errorf("docs/reset-password.md has no %q heading", strings.TrimSpace(h))
+		}
 	}
 }

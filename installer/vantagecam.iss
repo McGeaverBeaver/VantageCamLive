@@ -67,6 +67,7 @@ Source: "..\dist\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: delet
 Name: "{group}\VantageCam Live"; Filename: "{app}\vantagecam-app.exe"; Parameters: "window"
 Name: "{group}\VantageCam Live setup wizard"; Filename: "{app}\vantagecam-app.exe"; Parameters: "window setup"
 Name: "{group}\VantageCam Live data folder"; Filename: "{commonappdata}\VantageCamLive"
+Name: "{group}\VantageCam Live help and guides"; Filename: "https://github.com/McGeaverBeaver/VantageCamLive/blob/main/docs/windows.md"
 Name: "{group}\Uninstall VantageCam Live"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\VantageCam Live"; Filename: "{app}\vantagecam-app.exe"; Parameters: "window"; Tasks: desktopicon
 Name: "{commonstartup}\VantageCam Live tray"; Filename: "{app}\vantagecam-app.exe"; Parameters: "tray"; Tasks: tray

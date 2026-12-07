@@ -63,7 +63,9 @@
   button.go:hover { background: var(--primary-hover); }
   button.go:disabled { opacity: .6; cursor: default; }
   .foot { color: var(--muted); font-size: 13px; text-align: center; margin-top: 18px; line-height: 1.5; }
-  code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--panel2); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; }
+  .foot a { color: var(--accent); font-weight: 600; text-decoration: none; }
+  .foot a:hover, .foot a:focus-visible { text-decoration: underline; }
+  .foot span { display: block; }
 </style>
 </head>
 <body>
@@ -84,7 +86,9 @@
     <div class="msg" id="msg" role="alert" aria-live="polite"></div>
     <button class="go" id="go" type="submit">Log in</button>
   </form>
-  <p class="foot">Forgot the password? It can be reset on the computer that runs VantageCam Live (the <code>admin_pass</code> setting).</p>
+  <p class="foot">Forgot your password or user name?
+    <a href="https://github.com/McGeaverBeaver/VantageCamLive/blob/main/docs/reset-password.md" target="_blank" rel="noopener noreferrer">See how to reset it</a>.
+    <span>You will need to be at the computer that runs VantageCam Live.</span></p>
 </main>
 <script>
 (function () {

@@ -92,3 +92,9 @@ afterwards), keeping the new `settings.env` lines for the port and bind.
   and use its encoder speed test.
 - An Intel or AMD PC uses VAAPI (the installer adds the drivers on Debian and
   Ubuntu); an NVIDIA card needs the NVIDIA driver installed first.
+
+## More help
+
+- [Keys guide](keys.md): how to get each key and what it unlocks.
+- [Reset your password](reset-password.md#linux): when you cannot log in to the admin page.
+- [All guides](README.md).

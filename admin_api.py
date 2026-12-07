@@ -1600,6 +1600,9 @@ def login_page():
                 continue
         if html is None:
             return None, None
+        # The Python version only ships in the Docker image: point the
+        # "how to reset it" link at the Docker part of the guide.
+        html = html.replace(b'docs/reset-password.md"', b'docs/reset-password.md#docker"', 1)
         m = re.search(rb"<script>(.*?)</script>", html, re.S)
         script_hash = base64.b64encode(hashlib.sha256(m.group(1) if m else b"").digest()).decode()
         csp = ("default-src 'none'; script-src 'sha256-" + script_hash + "'; "
