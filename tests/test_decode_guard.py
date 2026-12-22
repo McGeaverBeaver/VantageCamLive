@@ -127,5 +127,64 @@ class GuardTest(unittest.TestCase):
         p.wait(timeout=5)
 
 
+class SupervisorRulesTest(unittest.TestCase):
+    """The fault bookkeeping in start.sh (the "GPU DECODE GUARD" block)."""
+
+    def run_block(self, script):
+        with open(os.path.join(ROOT, "start.sh")) as f:
+            text = f.read()
+        a = text.index("# --- GPU DECODE GUARD ---")
+        b = text.index('# The camera relay is "ready"')
+        harness = (
+            'RUNTIME_DIR=/tmp\nlog() { echo "LOG $*"; }\nrecord_event() { echo "EVENT $1 $2"; }\n'
+            'COMPOSITE_MODE=gpu\nCOMPOSITE_DECIDED=1\nPROBE_RC=0\n'
+            'probe_camera_size() { return 0; }\nprobe_mode() { echo "PROBE $1"; return $PROBE_RC; }\n'
+            + text[a:b] + "\n" + script
+        )
+        r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_first_fault_returns_to_the_gpu_when_the_test_passes(self):
+        out = self.run_block('note_gpu_decode_fault x; gpu_recovery_decide\n'
+                             'gpu_decode_on_hold && echo HOLD; echo "decided=$COMPOSITE_DECIDED"')
+        self.assertIn("PROBE gpu", out)
+        self.assertNotIn("HOLD", out)
+        self.assertIn("decided=1", out)
+
+    def test_failed_test_moves_the_camera_to_cpu_decode(self):
+        out = self.run_block('PROBE_RC=1; note_gpu_decode_fault x; gpu_recovery_decide\n'
+                             'gpu_decode_on_hold && echo HOLD; echo "decided=$COMPOSITE_DECIDED next=$GPU_HOLD_MINUTES"')
+        self.assertIn("HOLD", out)
+        self.assertIn("decided=0 next=60", out)
+        self.assertIn("EVENT gpu_decode_fault error", out)
+
+    def test_second_fault_goes_to_cpu_decode_without_testing(self):
+        out = self.run_block('note_gpu_decode_fault x; gpu_recovery_decide; note_gpu_decode_fault x\n'
+                             'echo "count=$GPU_FAULT_COUNT"; gpu_recovery_decide; gpu_decode_on_hold && echo HOLD')
+        self.assertEqual(out.count("PROBE gpu"), 1)
+        self.assertIn("count=2", out)
+        self.assertIn("HOLD", out)
+
+    def test_old_faults_are_forgotten(self):
+        out = self.run_block('GPU_FAULT_TIMES="$(( $(date +%s) - 1000 ))"; note_gpu_decode_fault x\n'
+                             'echo "count=$GPU_FAULT_COUNT"')
+        self.assertIn("count=1", out)
+
+    def test_hold_runs_out_and_doubles_up_to_four_hours(self):
+        out = self.run_block('for i in 1 2 3 4 5; do gpu_decode_start_hold why >/dev/null; done; echo "next=$GPU_HOLD_MINUTES"\n'
+                             'gpu_decode_hold_over && echo EARLY\n'
+                             'GPU_DECODE_HOLD_UNTIL=$(( $(date +%s) - 1 )); gpu_decode_hold_over && echo OVER')
+        self.assertIn("next=240", out)
+        self.assertNotIn("EARLY", out)
+        self.assertIn("OVER", out)
+
+    def test_plain_restart_holds_on_the_second_fault(self):
+        out = self.run_block('note_gpu_decode_fault x; gpu_fault_plain_restart; gpu_decode_on_hold && echo HOLD1\n'
+                             'note_gpu_decode_fault x; gpu_fault_plain_restart; gpu_decode_on_hold && echo HOLD2')
+        self.assertNotIn("HOLD1", out)
+        self.assertIn("HOLD2", out)
+
+
 if __name__ == "__main__":
     unittest.main()

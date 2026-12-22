@@ -406,18 +406,35 @@ HWDEC_STATE_RESTREAM="$RUNTIME_DIR/hwdec_restream.state"
 decode_guard() { python3 -u /decode_guard.py filter "$1"; }
 # 0 when the decoder behind state file $1 has failed on every picture for 10s+
 hw_decode_stuck() { python3 /decode_guard.py check "$1" 2>/dev/null; }
-# Restarting FFmpeg normally cures it. If it keeps coming back (3 times in 15
-# minutes) the camera is decoded on the CPU for a while, then the GPU gets
-# another go. The pause doubles each time, up to 4 hours.
+# A new FFmpeg process normally has a working decoder again. Direct mode puts
+# the BRB screen on air first and tests the GPU pipeline behind it, so the
+# camera only comes back on a decoder that has just been seen working. A
+# second fault within 15 minutes (or a failed test) moves the camera to CPU
+# decode for a while, then the GPU gets another go. That pause doubles each
+# time, up to 4 hours.
 GPU_FAULT_TIMES=""
+GPU_FAULT_COUNT=0
 GPU_DECODE_HOLD_UNTIL=0
 GPU_HOLD_MINUTES=30
+GPU_RECOVERY=0
+# Shortest time the BRB screen stays up for a decoder fault, so it never flashes
+GPU_RECOVERY_MIN_SECONDS=10
 gpu_decode_on_hold() { [ "$GPU_DECODE_HOLD_UNTIL" -gt "$(date +%s)" ]; }
 # The hold has run out while the camera is still being decoded on the CPU
 gpu_decode_hold_over() {
     [ "$GPU_DECODE_HOLD_UNTIL" -gt 0 ] && ! gpu_decode_on_hold
 }
-# Call when hw_decode_stuck fired for the camera decoder ($1 = its detail text)
+# CPU decode for GPU_HOLD_MINUTES ($1 = why, for the log)
+gpu_decode_start_hold() {
+    GPU_DECODE_HOLD_UNTIL=$(( $(date +%s) + GPU_HOLD_MINUTES * 60 ))
+    COMPOSITE_DECIDED=0
+    GPU_FAULT_TIMES=""
+    log "[GPU] $1 - decoding the camera on the CPU for ${GPU_HOLD_MINUTES} minutes, then trying the GPU again"
+    record_event "gpu_decode_fault" "error" "$1 - camera decoded on the CPU for ${GPU_HOLD_MINUTES} minutes"
+    GPU_HOLD_MINUTES=$((GPU_HOLD_MINUTES * 2)); [ "$GPU_HOLD_MINUTES" -gt 240 ] && GPU_HOLD_MINUTES=240
+}
+# Call when hw_decode_stuck fired for the camera decoder ($1 = its detail
+# text). Sets GPU_FAULT_COUNT to the faults of the last 15 minutes.
 note_gpu_decode_fault() {
     local now t kept="" n=0
     now=$(date +%s)
@@ -425,16 +442,27 @@ note_gpu_decode_fault() {
         [ $((now - t)) -le 900 ] && { kept="$kept $t"; n=$((n+1)); }
     done
     GPU_FAULT_TIMES="$kept"
-    if [ "$n" -ge 3 ]; then
-        GPU_DECODE_HOLD_UNTIL=$((now + GPU_HOLD_MINUTES * 60))
-        COMPOSITE_DECIDED=0
-        GPU_FAULT_TIMES=""
-        log "[GPU] Hardware decoder stopped working $n times in 15 minutes ($1) - decoding the camera on the CPU for ${GPU_HOLD_MINUTES} minutes, then trying the GPU again"
-        record_event "gpu_decode_fault" "error" "GPU video decoder failed $n times in 15 minutes - camera decoded on the CPU for ${GPU_HOLD_MINUTES} minutes"
-        GPU_HOLD_MINUTES=$((GPU_HOLD_MINUTES * 2)); [ "$GPU_HOLD_MINUTES" -gt 240 ] && GPU_HOLD_MINUTES=240
+    GPU_FAULT_COUNT=$n
+    log "[GPU] Hardware decoder stopped working ($1) - the picture is broken"
+    record_event "gpu_decode_fault" "warn" "GPU video decoder stopped working (broken picture)"
+}
+# After a fault, without the BRB screen (fallback off, MediaMTX mode): the
+# restart itself is the cure; a repeat goes to CPU decode.
+gpu_fault_plain_restart() {
+    if [ "$GPU_FAULT_COUNT" -ge 2 ]; then
+        gpu_decode_start_hold "GPU video decoder failed $GPU_FAULT_COUNT times in 15 minutes"
     else
-        log "[GPU] Hardware decoder stopped working ($1) - the picture is broken; restarting the encoder to get a working decoder"
-        record_event "gpu_decode_fault" "warn" "GPU video decoder stopped working (broken picture) - encoder restarted"
+        log "[GPU] Restarting the encoder to get a working decoder"
+    fi
+}
+# With the BRB screen on air after a fault: decide how the camera comes back.
+gpu_recovery_decide() {
+    if [ "$GPU_FAULT_COUNT" -ge 2 ]; then
+        gpu_decode_start_hold "GPU video decoder failed $GPU_FAULT_COUNT times in 15 minutes"
+    elif probe_camera_size && probe_mode "$COMPOSITE_MODE"; then
+        log "[GPU] The GPU pipeline passed its test - returning to the camera on the GPU"
+    else
+        gpu_decode_start_hold "GPU pipeline failed its test after the decoder fault"
     fi
 }
 
@@ -1729,7 +1757,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 FFMPEG_PID=$(run_fallback_ffmpeg)
                 FFMPEG_START_TIME=$(date +%s)
                 echo $FFMPEG_PID > "/config/youtube_restreamer.pid"
-                write_supervisor_state "fallback" 0 0 "Camera unreachable - BRB screen on air"
+                write_supervisor_state "fallback" 0 0 "${FALLBACK_REASON:-Camera unreachable - BRB screen on air}"
             fi
         fi
 
@@ -1793,15 +1821,26 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
             if is_paused; then break; fi
 
             # 1c. GPU decoder check (every 3s): FFmpeg is alive and the frame
-            # counter advances, but every picture fails to decode. A new
-            # FFmpeg process is the cure, so restart it straight away - no
-            # BRB detour, the camera itself is fine.
+            # counter advances, but every picture fails to decode. The camera
+            # itself is fine, so the usual camera checks never see this.
             if [ "$CURRENT_MODE" = "normal" ] && [ "$COMPOSITE_MODE" != "cpu" ] && [ $((LOOP_COUNT % 3)) -eq 0 ]; then
                 if HWDEC_WHY=$(hw_decode_stuck "$HWDEC_STATE_MAIN"); then
                     note_gpu_decode_fault "$HWDEC_WHY"
                     stop_encoder "$FFMPEG_PID" 5
                     note_encoder_exit
                     FFMPEG_PID=""
+                    if [ "$FALLBACK_ENABLED" = "true" ]; then
+                        # BRB screen while the GPU is tested (step 3 below
+                        # brings the camera back)
+                        log "[Fallback] Showing the BRB screen while the GPU decoder is checked"
+                        record_event "fallback_enter" "warn" "GPU video decoder stopped working - BRB screen live while it is checked"
+                        GPU_RECOVERY=1
+                        FALLBACK_REASON="GPU decoder fault - BRB screen on air while it is checked"
+                        CURRENT_MODE="fallback"
+                        echo "fallback" > "$STREAM_MODE_FILE"
+                    else
+                        gpu_fault_plain_restart
+                    fi
                     break
                 fi
             fi
@@ -1853,7 +1892,22 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                        RELAY_LOST_COUNT=0
                    fi
                 fi
-                if [ "$CURRENT_MODE" = "fallback" ] && ! scene_on_air; then
+                if [ "$CURRENT_MODE" = "fallback" ] && [ "$GPU_RECOVERY" = "1" ]; then
+                   # BRB is on air for a GPU decoder fault, not a camera
+                   # outage. Test the GPU behind it, then bring the camera back.
+                   if ! camera_ready; then
+                       # The camera went away as well: ordinary outage from here
+                       GPU_RECOVERY=0
+                       FALLBACK_REASON=""
+                   elif [ "${FFMPEG_UPTIME:-0}" -ge "$GPU_RECOVERY_MIN_SECONDS" ]; then
+                       gpu_recovery_decide
+                       GPU_RECOVERY=0
+                       FALLBACK_REASON=""
+                       log "[Fallback] Decoder check done - leaving the BRB screen (PID $FFMPEG_PID) for the camera..."
+                       stop_encoder "$FFMPEG_PID" 5
+                       break
+                   fi
+                elif [ "$CURRENT_MODE" = "fallback" ] && ! scene_on_air; then
                    if camera_ready; then
                        log "[Fallback] RTSP Recovered! Killing BRB Stream (PID $FFMPEG_PID) to switch..."
                        record_event "camera_up" "success" "Camera came back - leaving BRB screen"
@@ -1908,6 +1962,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 fi
             elif [ "$CURRENT_MODE" = "fallback" ]; then
                  if camera_ready; then
+                     GPU_RECOVERY=0; FALLBACK_REASON=""
                      log "[Fallback] Ready. Switching to Normal..."
                      record_event "fallback_exit" "success" "Returning to the camera feed"
                      CURRENT_MODE="normal"
@@ -2059,6 +2114,7 @@ else
             sleep 3
             if [ "$COMPOSITE_MODE" != "cpu" ] && HWDEC_WHY=$(hw_decode_stuck "$HWDEC_STATE_MAIN"); then
                 note_gpu_decode_fault "$HWDEC_WHY"
+                gpu_fault_plain_restart
                 rm -f "$HWDEC_STATE_MAIN"
                 stop_encoder "$COMPOSITOR_PID" 5
                 COMPOSITOR_START=0
