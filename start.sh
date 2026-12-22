@@ -393,6 +393,51 @@ check_youtube_ingest() {
 # ever holds loopback URLs now, so this is the second line of defence.
 scrub_key() { python3 -u /redact.py; }
 
+# --- GPU DECODE GUARD ---
+# After a GPU hang the kernel can ban FFmpeg's GPU context: every picture then
+# fails ("hardware accelerator failed to decode picture") but FFmpeg keeps
+# running and its frame counter keeps advancing, so the stream stays live with
+# a broken picture and none of the other checks notice. Only a new FFmpeg
+# process decodes again. decode_guard.py sits in FFmpeg's stderr, records the
+# failures in a state file and hides the repeats (about 45 lines a second,
+# which pushed everything else out of the logs).
+HWDEC_STATE_MAIN="$RUNTIME_DIR/hwdec_main.state"
+HWDEC_STATE_RESTREAM="$RUNTIME_DIR/hwdec_restream.state"
+decode_guard() { python3 -u /decode_guard.py filter "$1"; }
+# 0 when the decoder behind state file $1 has failed on every picture for 10s+
+hw_decode_stuck() { python3 /decode_guard.py check "$1" 2>/dev/null; }
+# Restarting FFmpeg normally cures it. If it keeps coming back (3 times in 15
+# minutes) the camera is decoded on the CPU for a while, then the GPU gets
+# another go. The pause doubles each time, up to 4 hours.
+GPU_FAULT_TIMES=""
+GPU_DECODE_HOLD_UNTIL=0
+GPU_HOLD_MINUTES=30
+gpu_decode_on_hold() { [ "$GPU_DECODE_HOLD_UNTIL" -gt "$(date +%s)" ]; }
+# The hold has run out while the camera is still being decoded on the CPU
+gpu_decode_hold_over() {
+    [ "$GPU_DECODE_HOLD_UNTIL" -gt 0 ] && ! gpu_decode_on_hold
+}
+# Call when hw_decode_stuck fired for the camera decoder ($1 = its detail text)
+note_gpu_decode_fault() {
+    local now t kept="" n=0
+    now=$(date +%s)
+    for t in $GPU_FAULT_TIMES $now; do
+        [ $((now - t)) -le 900 ] && { kept="$kept $t"; n=$((n+1)); }
+    done
+    GPU_FAULT_TIMES="$kept"
+    if [ "$n" -ge 3 ]; then
+        GPU_DECODE_HOLD_UNTIL=$((now + GPU_HOLD_MINUTES * 60))
+        COMPOSITE_DECIDED=0
+        GPU_FAULT_TIMES=""
+        log "[GPU] Hardware decoder stopped working $n times in 15 minutes ($1) - decoding the camera on the CPU for ${GPU_HOLD_MINUTES} minutes, then trying the GPU again"
+        record_event "gpu_decode_fault" "error" "GPU video decoder failed $n times in 15 minutes - camera decoded on the CPU for ${GPU_HOLD_MINUTES} minutes"
+        GPU_HOLD_MINUTES=$((GPU_HOLD_MINUTES * 2)); [ "$GPU_HOLD_MINUTES" -gt 240 ] && GPU_HOLD_MINUTES=240
+    else
+        log "[GPU] Hardware decoder stopped working ($1) - the picture is broken; restarting the encoder to get a working decoder"
+        record_event "gpu_decode_fault" "warn" "GPU video decoder stopped working (broken picture) - encoder restarted"
+    fi
+}
+
 # The camera relay is "ready" when MediaMTX has the camera connected: an RTSP
 # DESCRIBE on the loopback path answers 200 (404 while the camera is down or
 # rejects the credentials). Pure bash, no credentials involved.
@@ -1060,6 +1105,13 @@ mode_allowed() {
 # decode, overlay_vaapi/xstack_vaapi missing - the probe fails here and the
 # broadcast starts on the next mode down instead of failing on air.
 decide_composite() {
+    # GPU decoder keeps failing: CPU decode until the hold runs out (the
+    # encode stays on VAAPI), then the probes below run again.
+    if gpu_decode_on_hold; then COMPOSITE_MODE="cpu"; return 0; fi
+    if [ "$GPU_DECODE_HOLD_UNTIL" -gt 0 ]; then
+        GPU_DECODE_HOLD_UNTIL=0; COMPOSITE_DECIDED=0
+        log "[GPU] Trying the GPU decoder again"
+    fi
     [ "$COMPOSITE_DECIDED" = "1" ] && return 0
     if [ "$HARDWARE_ACCEL" != "true" ] || [ "$HW_DECODE" = "false" ]; then
         COMPOSITE_MODE="cpu"; COMPOSITE_DECIDED=1; return 0
@@ -1456,14 +1508,14 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
         # the 16:9 output stays output #0 with its options unchanged.
         if [ "$audio_mode" = "unmuted" ]; then
             vertical_output_args "0:a?"
-            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -filter_complex "$final_filters" -map "[vfinal]" -map 0:a? $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | decode_guard "$HWDEC_STATE_MAIN" | tee -a "$FFMPEG_LOG" >&2) &
         elif [ "$audio_mode" = "music" ]; then
             # Music mode: stream from playlist, loop infinitely with -stream_loop -1
             vertical_output_args "$((INPUT_COUNT)):a"
-            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | decode_guard "$HWDEC_STATE_MAIN" | tee -a "$FFMPEG_LOG" >&2) &
         else
             vertical_output_args "$((INPUT_COUNT)):a"
-            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+            ffmpeg -hide_banner -loglevel warning $hw_init $cam_input $OVERLAY_INPUTS -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -filter_complex "$final_filters" -map "[vfinal]" -map $((INPUT_COUNT)):a $video_codec "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" "${VERT_OUT[@]}" 1>&2 2> >(scrub_key | decode_guard "$HWDEC_STATE_MAIN" | tee -a "$FFMPEG_LOG" >&2) &
         fi
         echo $!
     }
@@ -1579,6 +1631,7 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                     fi
                     rm -f "$FFMPEG_PROGRESS_FILE"; touch "$FFMPEG_PROGRESS_FILE"; LAST_MTIME=""; FROZEN_COUNT=0; LAST_FRAME=""; VIDEO_FROZEN_COUNT=0
                     vertical_decide
+                    rm -f "$HWDEC_STATE_MAIN"
                     FFMPEG_PID=$(run_camera_ffmpeg "$AUDIO_MODE")
                     FFMPEG_START_TIME=$(date +%s)
                     sleep 2
@@ -1738,6 +1791,27 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
 
             # 1b. Operator stop request - leave the monitor loop at once
             if is_paused; then break; fi
+
+            # 1c. GPU decoder check (every 3s): FFmpeg is alive and the frame
+            # counter advances, but every picture fails to decode. A new
+            # FFmpeg process is the cure, so restart it straight away - no
+            # BRB detour, the camera itself is fine.
+            if [ "$CURRENT_MODE" = "normal" ] && [ "$COMPOSITE_MODE" != "cpu" ] && [ $((LOOP_COUNT % 3)) -eq 0 ]; then
+                if HWDEC_WHY=$(hw_decode_stuck "$HWDEC_STATE_MAIN"); then
+                    note_gpu_decode_fault "$HWDEC_WHY"
+                    stop_encoder "$FFMPEG_PID" 5
+                    note_encoder_exit
+                    FFMPEG_PID=""
+                    break
+                fi
+            fi
+            if [ "$CURRENT_MODE" = "normal" ] && [ "$COMPOSITE_MODE" = "cpu" ] && gpu_decode_hold_over; then
+                log "[GPU] CPU decode period is over - restarting the encoder to go back to the GPU decoder"
+                stop_encoder "$FFMPEG_PID" 10
+                note_encoder_exit
+                FFMPEG_PID=""
+                break
+            fi
 
             # 2. Audio Check
             if [ "$CURRENT_MODE" = "normal" ]; then
@@ -1900,17 +1974,17 @@ else
                 if [ "$AUDIO_MODE" = "unmuted" ]; then
                     ffmpeg -hide_banner -loglevel warning $YT_HW_INIT -rtsp_transport tcp -i "$LOCAL_URL" \
                         -vf "$YT_FILTERS" -map 0:v:0 -map 0:a:0? $YT_CODEC "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 \
-                        $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+                        $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | decode_guard "$HWDEC_STATE_RESTREAM" | tee -a "$FFMPEG_LOG" >&2) &
                 elif [ "$AUDIO_MODE" = "music" ]; then
                     ffmpeg -hide_banner -loglevel warning $YT_HW_INIT -rtsp_transport tcp -i "$LOCAL_URL" \
                         -stream_loop -1 -f concat -safe 0 -i "$MUSIC_PLAYLIST" \
                         -vf "$YT_FILTERS" -map 0:v:0 -map 1:a $YT_CODEC "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k -ac 2 \
-                        $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+                        $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | decode_guard "$HWDEC_STATE_RESTREAM" | tee -a "$FFMPEG_LOG" >&2) &
                 else
                     ffmpeg -hide_banner -loglevel warning $YT_HW_INIT -rtsp_transport tcp -i "$LOCAL_URL" \
                         -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
                         -vf "$YT_FILTERS" -map 0:v:0 -map 1:a:0 $YT_CODEC "${KEYFRAME_ARGS[@]}" -c:a aac -b:a 128k \
-                        $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | tee -a "$FFMPEG_LOG" >&2) &
+                        $FFMPEG_PROGRESS_ARG $OUTPUT_EXTRA -f "$OUTPUT_FORMAT" "$OUTPUT_TARGET" 2> >(scrub_key | decode_guard "$HWDEC_STATE_RESTREAM" | tee -a "$FFMPEG_LOG" >&2) &
                 fi
                 YT_PID=$!
                 YT_START=$(date +%s)
@@ -1923,6 +1997,14 @@ else
                         kill $YT_PID 2>/dev/null; break
                     fi
                     YT_LOOPS=$((YT_LOOPS + 1))
+                    # GPU decoder stuck (see GPU DECODE GUARD): a new process cures it
+                    if [ $((YT_LOOPS % 3)) -eq 0 ] && HWDEC_WHY=$(hw_decode_stuck "$HWDEC_STATE_RESTREAM"); then
+                        log "[Restreamer] Hardware decoder stopped working ($HWDEC_WHY) - restarting the YouTube leg"
+                        record_event "gpu_decode_fault" "warn" "GPU video decoder stopped working on the YouTube leg - restarted"
+                        rm -f "$HWDEC_STATE_RESTREAM"
+                        kill $YT_PID 2>/dev/null
+                        break
+                    fi
                     # Cap progress file growth on long runs (~hourly at 2s/loop)
                     if [ $((YT_LOOPS % 1800)) -eq 0 ] && [ "$(wc -c < "$FFMPEG_PROGRESS_FILE" 2>/dev/null || echo 0)" -gt 10485760 ]; then
                         : > "$FFMPEG_PROGRESS_FILE"
@@ -1968,11 +2050,25 @@ else
         else
             FINAL_FILTERS="${FILTER_CHAIN};[${LAST_V}]format=yuv420p[vfinal]"
         fi
-        ffmpeg -hide_banner -loglevel warning $HW_INIT $CAM_INPUT $OVERLAY_INPUTS -filter_complex "$FINAL_FILTERS" -map "[vfinal]" -map 0:a? $VIDEO_CODEC -c:a copy -f rtsp -rtsp_transport tcp "$LOCAL_OUTPUT_URL" 2> >(scrub_key >&2) &
+        ffmpeg -hide_banner -loglevel warning $HW_INIT $CAM_INPUT $OVERLAY_INPUTS -filter_complex "$FINAL_FILTERS" -map "[vfinal]" -map 0:a? $VIDEO_CODEC -c:a copy -f rtsp -rtsp_transport tcp "$LOCAL_OUTPUT_URL" 2> >(scrub_key | decode_guard "$HWDEC_STATE_MAIN" >&2) &
         COMPOSITOR_PID=$!
         COMPOSITOR_START=$(date +%s)
         echo $COMPOSITOR_PID > "$COMPOSITOR_PID_FILE"
-        wait $COMPOSITOR_PID
+        # Watch the GPU decoder while it runs (see GPU DECODE GUARD)
+        while kill -0 $COMPOSITOR_PID 2>/dev/null; do
+            sleep 3
+            if [ "$COMPOSITE_MODE" != "cpu" ] && HWDEC_WHY=$(hw_decode_stuck "$HWDEC_STATE_MAIN"); then
+                note_gpu_decode_fault "$HWDEC_WHY"
+                rm -f "$HWDEC_STATE_MAIN"
+                stop_encoder "$COMPOSITOR_PID" 5
+                COMPOSITOR_START=0
+            elif [ "$COMPOSITE_MODE" = "cpu" ] && gpu_decode_hold_over; then
+                log "[GPU] CPU decode period is over - restarting the compositor to go back to the GPU decoder"
+                stop_encoder "$COMPOSITOR_PID" 10
+                COMPOSITOR_START=0
+            fi
+        done
+        wait $COMPOSITOR_PID 2>/dev/null
         rm -f "$COMPOSITOR_PID_FILE"
         # Died within seconds on a GPU pipeline while the camera is up: step
         # down a pipeline (if the re-probe agrees) rather than crash-looping.
