@@ -278,6 +278,10 @@ def targets_from_snapshot(snap, settings):
 
 def _default_for(role, settings, entry=None):
     configured = settings["vertical_default_title"] if role == "vertical" else settings["default_title"]
+    if any(mark in configured for mark in ("{alert}", "{emoji}", "{location}")):
+        # The alert pattern was typed into the normal-title box: never put
+        # that on YouTube as it is - go back to the title from before the alert
+        return (entry or {}).get("original", "")
     return configured or (entry or {}).get("original", "")
 
 

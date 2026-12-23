@@ -229,6 +229,17 @@ class AlertTitlesTest(unittest.TestCase):
         self.assertEqual(self.yt.titles, {"main": DEFAULT, "vert": "Lake Simcoe vertical"})
         self.assertEqual(self.A.targets_from_snapshot({"available": False}, self.settings), [])
 
+    def test_alert_pattern_typed_as_the_normal_title_is_never_put_on_youtube(self):
+        snap = {"available": True, "broadcast": {"id": "main"}, "vertical": {"broadcast": {"id": "vert"}}}
+        self.settings = self.A.sanitize({**self.settings, "vertical_default_title": TEMPLATE})
+        self.targets = self.A.targets_from_snapshot(snap, self.settings)
+        self.yt.titles["vert"] = "Waiting for the freeze"
+        self.step(self.ok(alert("Snow Squall Warning")))
+        self.assertEqual(self.yt.titles["vert"], SQUALL)
+        self.step(self.ok())
+        self.step(self.ok())
+        self.assertEqual(self.yt.titles["vert"], "Waiting for the freeze")
+
     def test_new_broadcast_during_an_alert_gets_the_alert_title_and_a_normal_start(self):
         self.step(self.ok(alert("Snow Squall Warning")))
         self.A.save_settings(self.settings)
