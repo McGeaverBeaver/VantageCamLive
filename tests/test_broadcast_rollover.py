@@ -601,6 +601,8 @@ class RolloverTest(unittest.TestCase):
         self.titles._roll_over_for_new_alert(state, 100)                # title not on a broadcast yet
         state["titles"] = {"old1": {"set": ALERT_TITLE, "original": TITLE, "role": "primary"}}
         self.titles._roll_over_for_new_alert(state, 100)
+        self.titles.save_state(state)                                   # seen 2026-12-23: forgotten on reload,
+        state = self.titles.load_state()                                # so it asked again every 30 seconds
         self.titles._roll_over_for_new_alert(state, 200)
         self.assertEqual(asked, ["Snow Squall Warning"])
         state["alert"], state["titles"] = "", {}                        # alert over: title back, no restart

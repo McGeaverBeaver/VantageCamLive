@@ -134,7 +134,8 @@ def save_settings(raw):
 
 def new_state():
     return {"alert": "", "titles": {}, "hands_off": [], "clear_count": 0, "clear_seen": 0,
-            "last_write": 0, "retry_after": 0, "note": "", "error": ""}
+            "last_write": 0, "retry_after": 0, "note": "", "error": "",
+            "rolled_for": ""}      # the alert a fresh broadcast was already asked for
 
 
 def load_state():
@@ -515,7 +516,7 @@ def _roll_over_for_new_alert(state, now):
     (it does nothing unless "fresh broadcast for a new alert" is on)."""
     alert = state.get("alert") or ""
     if not alert:
-        state.pop("rolled_for", None)
+        state["rolled_for"] = ""
         return
     if state.get("rolled_for") == alert or not state.get("titles"):
         return
