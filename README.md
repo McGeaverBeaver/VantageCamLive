@@ -105,7 +105,7 @@ Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *
 - **Music Streaming** — Play background music from MP3 playlist instead of camera audio
 - **Simulcast** — Push the same encode to Facebook/Twitch/anything RTMP alongside YouTube
 - **Vertical 9:16 stream** — A second YouTube broadcast for phones, cut from the centre of the same picture (overlays included), with its own stream key
-- **Snapshot link** *(optional)* — a still picture of the camera at `http://<host>:9997/snapshot.jpg`, refreshed every few minutes, with no login, for webcam maps such as Windy. It runs on its own port that can only hand out that picture, so the Admin WebUI port stays private (System → Snapshot link)
+- **Snapshot link** *(optional)* — a still picture of the camera at `http://<host>:9997/snapshot.jpg`, refreshed every few minutes, with no login, for webcam maps such as Windy. It runs on its own port that can only hand out that picture, so the Admin WebUI port stays private. A label can be put on it: a line of text or one of the sponsor logos, dragged into place and sized on a preview that shows the picture exactly as it will be shared (System → Snapshot link)
 
 ### Home Assistant *(v2.14+)*
 - **Presence rules** — who is home (from HA) decides what goes on air, evaluated inside VantageCam
@@ -759,8 +759,10 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/titles` | GET \| POST | Weather-alert titles: settings (`enabled`, `default_title`, `template`, `vertical_default_title`, `kinds`) and what is in force |
 | `/api/rollover` | GET \| POST | Sunrise broadcast rollover: settings (`main_enabled`, `vertical_enabled`, `minutes_before`), next sunrise and rollover time, last result per stream |
 | `/api/rollover/now` | POST | Roll one stream over now: `{"stream": "main" \| "vertical"}` |
-| `/api/snapshot` | GET \| POST | Snapshot link: settings (`enabled`, `interval_minutes`, `label`) and status |
+| `/api/snapshot` | GET \| POST | Snapshot link: settings (`enabled`, `interval_minutes`, `mark` = `none` \| `text` \| `logo`, `label`, `logo`, `mark_x`, `mark_y`, `mark_size`), the sponsor logos to choose from, and status |
 | `/api/snapshot/image` | GET | The picture the snapshot link is serving |
+| `/api/snapshot/frame` | GET | The camera frame without the label, for the placement preview |
+| `/api/snapshot/mark` | POST | The label as it would be drawn with settings that are not saved yet (PNG, base64, with its size) |
 
 The snapshot link itself is **not** part of this API: it is a separate listener on port 9997
 (`PUBLIC_SNAPSHOT_PORT`) that answers `GET /snapshot.jpg` and nothing else, and only while it is

@@ -1921,6 +1921,13 @@ class AdminHandler(BaseHTTPRequestHandler):
                     self.send_bytes(f.read(), "image/jpeg")
             except OSError:
                 self.send_json({"error": "no picture yet"}, 404)
+        elif path == "/api/snapshot/frame":
+            # The camera frame without the mark, to place the mark on
+            data = public_snapshot.preview_frame(0 if query.get("fresh") else 900)
+            if data:
+                self.send_bytes(data, "image/jpeg")
+            else:
+                self.send_json({"error": "the camera gave no picture"}, 404)
         elif path == "/api/preview/stream":
             self._serve_preview_stream()
         elif path == "/api/preview/snapshot":
@@ -2243,6 +2250,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._handle_rollover_now()
         elif path == "/api/snapshot":
             self._handle_snapshot_save()
+        elif path == "/api/snapshot/mark":
+            # The mark as it would be drawn with settings that are not saved yet
+            try:
+                raw = json.loads(self._read_body(limit=4096) or b"{}")
+            except ValueError:
+                raw = None
+            if not isinstance(raw, dict):
+                self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+            else:
+                self.send_json({"ok": True, **public_snapshot.mark_preview(raw)})
         elif path == "/api/layout/reset":
             saved = overlay_layout.save(overlay_layout.defaults())
             preview.stop()
@@ -2445,7 +2462,14 @@ class AdminHandler(BaseHTTPRequestHandler):
         if saved["enabled"] != before["enabled"]:
             events.record("snapshot", "Public snapshot link switched " + ("on" if saved["enabled"] else "off"),
                           "warn" if saved["enabled"] else "info")
-        log(f"Public snapshot settings saved (enabled={saved['enabled']}, every {saved['interval_minutes']} min)")
+        log(f"Public snapshot settings saved (enabled={saved['enabled']}, every {saved['interval_minutes']} min, "
+            f"mark={saved['mark']})")
+        if saved["enabled"]:
+            # Redraw the shared picture with the new mark now, without waiting for the next frame
+            try:
+                public_snapshot.publish(saved)
+            except Exception as e:
+                log(f"Public snapshot could not be redrawn: {e}")
         message = ("Saved. The first picture is ready in under a minute." if saved["enabled"] and not before["enabled"]
                    else "Saved. The link is switched off and its port is closed." if not saved["enabled"] and before["enabled"]
                    else "Saved.")

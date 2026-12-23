@@ -1475,10 +1475,37 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
         </div>
         <div class="lf-form">
           <label>New picture every <span class="muted">(minutes, 1 to 60)</span><input type="number" id="psMinutes" min="1" max="60"></label>
-          <label>Small label in the corner <span class="muted">(optional, such as your name or website)</span><input type="text" id="psLabel" maxlength="60"></label>
         </div>
         <table class="kv" id="psInfo" style="margin-top:12px"></table>
         <img id="psImage" alt="The picture being shared" style="display:none; margin-top:14px; max-width:100%; width:480px; border-radius:10px; border:1px solid var(--line)">
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Label on the picture</h2><span class="spacer"></span><span class="muted" id="psMarkNote"></span></div>
+      <div class="panel-body">
+        <div class="lf-form" style="margin-top:0">
+          <label>What to show
+            <select id="psMark">
+              <option value="none">Nothing</option>
+              <option value="text">A line of text</option>
+              <option value="logo">One of the sponsor logos</option>
+            </select></label>
+          <label id="psLabelWrap">Text <span class="muted">(such as your name or website)</span><input type="text" id="psLabel" maxlength="60"></label>
+          <label id="psLogoWrap">Logo <span class="muted">(from Overlays &rsaquo; Sponsors)</span><select id="psLogo"></select></label>
+          <label>Size <span class="lf-inline"><input type="range" id="psSize" min="2" max="50" step="0.5"><b id="psSizeVal"></b></span></label>
+        </div>
+        <p class="muted" style="margin:14px 0 8px">This is how the shared picture will look. Drag the label to move it. Nothing changes for others until you press Save.</p>
+        <div id="psStage" style="position:relative; max-width:960px; border-radius:10px; overflow:hidden; border:1px solid var(--line); background:#0b0f14; touch-action:none; user-select:none">
+          <img id="psFrame" alt="" draggable="false" style="display:block; width:100%">
+          <div id="psFrameMsg" class="muted" style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:12px">Getting a picture from the camera&hellip;</div>
+          <div id="psMarkBox" style="position:absolute; display:none; cursor:grab; outline:2px dashed rgba(255,255,255,.75); outline-offset:2px">
+            <img id="psMarkImg" alt="" draggable="false" style="display:block; width:100%; height:100%; pointer-events:none">
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px">
+          <button id="btnPsCorner" type="button">Put it back in the bottom-left corner</button>
+          <button id="btnPsFrame" type="button">Get a new camera picture</button>
+        </div>
       </div>
     </div>
     <div class="savebar">
@@ -2574,7 +2601,15 @@ function renderSnapshot(fill) {
   const s = ps.settings, st = ps.status || {};
   if (fill) {
     $("psEnabled").checked = s.enabled; $("psMinutes").value = s.interval_minutes; $("psLabel").value = s.label;
+    $("psMark").value = s.mark; $("psSize").value = (s.mark_size * 100).toFixed(1);
+    psPos = { x: s.mark_x, y: s.mark_y };
+    const logos = ps.logos || [];
+    $("psLogo").innerHTML = (logos.length ? "" : '<option value="">No logos uploaded yet</option>')
+      + logos.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join("");
+    if (s.logo && !logos.some(l => l.id === s.logo)) $("psLogo").insertAdjacentHTML("afterbegin", `<option value="${esc(s.logo)}">${esc(s.logo.split("/").pop())} (no longer there)</option>`);
+    if (s.logo) $("psLogo").value = s.logo;
     $("psDirty").style.display = "none";
+    psMarkRefresh(true);
   }
   $("psMaster").classList.toggle("on", s.enabled);
   const state = !s.enabled ? "off" : st.listen_error ? "err" : !st.listening ? "starting" : st.has_image ? (st.error ? "stale" : "ok") : "waiting";
@@ -2585,7 +2620,7 @@ function renderSnapshot(fill) {
   if (s.enabled) {
     rows.push(["Address on your network", `<a href="${esc(local)}" target="_blank" rel="noopener">${esc(local)}</a>`]);
     rows.push(["For the internet", `Send port ${ps.port} of this computer out through your router or reverse proxy, and give out that address ending in <b>${esc(ps.route)}</b>. Leave this page&rsquo;s own port private.`]);
-    rows.push(["Last picture", st.last_ok ? esc(fmtAgo(st.last_ok)) + (st.width ? ` <span class="muted">(${st.width} x ${st.height}, ${Math.round(st.bytes / 1024)} KB)</span>` : "") : "None yet"]);
+    rows.push(["Shared right now", st.last_ok ? esc(fmtAgo(st.last_ok)) + (st.width ? ` <span class="muted">(${st.width} x ${st.height}, ${Math.round(st.bytes / 1024)} KB)</span>` : "") : "None yet"]);
     if (st.listen_error) rows.push(["Problem", `<span style="color:var(--orange)">${esc(st.listen_error)}</span>`]);
     if (st.error) rows.push(["Camera", `<span style="color:var(--orange)">${esc(st.error)}</span> <span class="muted">(the last good picture stays; tried again every minute)</span>`]);
   } else {
@@ -2594,22 +2629,88 @@ function renderSnapshot(fill) {
   $("psInfo").innerHTML = kvHtml(rows);
   const img = $("psImage");
   if (s.enabled && st.has_image) {
-    if (psShown !== st.last_ok) { psShown = st.last_ok; img.src = "/api/snapshot/image?t=" + st.last_ok; }
+    const stamp = st.last_ok + "-" + (st.drawn || 0);
+    if (psShown !== stamp) { psShown = stamp; img.src = "/api/snapshot/image?t=" + stamp; }
     img.style.display = "";
   } else { img.style.display = "none"; psShown = 0; }
 }
 async function loadSnapshot(quiet) {
-  try { ps = await api("/api/snapshot"); renderSnapshot($("psDirty").style.display === "none"); }
+  try {
+    const first = !ps;
+    ps = await api("/api/snapshot"); renderSnapshot($("psDirty").style.display === "none");
+    if (first || !$("psFrame").naturalWidth) psLoadFrame();
+  }
   catch (e) {
     if (!quiet) toast(/404|not found/i.test(e.message) ? "The snapshot link is not in this version yet." : "Snapshot link: " + e.message, true);
   }
 }
 setInterval(() => { if (viewOpen("snapshot")) loadSnapshot(true); }, 5000);
-["psEnabled", "psMinutes", "psLabel"].forEach(id => {
+["psEnabled", "psMinutes"].forEach(id => {
   ["input", "change"].forEach(ev => $(id).addEventListener(ev, () => { $("psDirty").style.display = ""; }));
 });
+// The label: drawn by the server exactly as it will be shared, placed here by dragging
+let psPos = { x: 0.01, y: 0.98 }, psMarkData = null, psMarkTimer = null, psMarkSeq = 0;
+function psForm() {
+  return { mark: $("psMark").value, label: $("psLabel").value.trim(), logo: $("psLogo").value,
+           mark_x: psPos.x, mark_y: psPos.y, mark_size: Number($("psSize").value) / 100 };
+}
+function psPlaceMark() {
+  const box = $("psMarkBox"), d = psMarkData;
+  if (!d || !d.png) { box.style.display = "none"; return; }
+  const fw = d.w / d.base_w, fh = d.h / d.base_h;
+  box.style.display = ""; box.style.width = (fw * 100) + "%"; box.style.height = (fh * 100) + "%";
+  box.style.left = ((1 - fw) * psPos.x * 100) + "%"; box.style.top = ((1 - fh) * psPos.y * 100) + "%";
+}
+function psMarkRefresh(now) {
+  $("psLabelWrap").style.display = $("psMark").value === "text" ? "" : "none";
+  $("psLogoWrap").style.display = $("psMark").value === "logo" ? "" : "none";
+  $("psSizeVal").textContent = Number($("psSize").value).toFixed(1).replace(".0", "") + "% of the height";
+  clearTimeout(psMarkTimer);
+  psMarkTimer = setTimeout(async () => {
+    const seq = ++psMarkSeq;
+    try {
+      const r = await api("/api/snapshot/mark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(psForm()) });
+      if (seq !== psMarkSeq) return;
+      psMarkData = r; $("psMarkNote").textContent = r.note || "";
+      if (r.png) $("psMarkImg").src = "data:image/png;base64," + r.png;
+      if (!$("psFrame").naturalWidth) $("psStage").style.aspectRatio = r.base_w + " / " + r.base_h;
+      psPlaceMark();
+    } catch (e) { $("psMarkNote").textContent = /404|not found/i.test(e.message) ? "" : e.message; }
+  }, now ? 0 : 200);
+}
+function psLoadFrame(fresh) {
+  const img = new Image();
+  $("psFrameMsg").textContent = "Getting a picture from the camera\u2026"; $("psFrameMsg").style.display = $("psFrame").naturalWidth ? "none" : "flex";
+  img.onload = () => { $("psFrame").src = img.src; $("psFrameMsg").style.display = "none"; $("psStage").style.aspectRatio = ""; psMarkRefresh(true); };
+  img.onerror = () => { if (!$("psFrame").naturalWidth) { $("psFrameMsg").style.display = "flex";
+    $("psFrameMsg").textContent = "The camera gave no picture, so this is an empty frame. You can still place the label."; } };
+  img.src = "/api/snapshot/frame?t=" + Date.now() + (fresh ? "&fresh=1" : "");
+}
+["psMark", "psLabel", "psLogo", "psSize"].forEach(id => {
+  ["input", "change"].forEach(ev => $(id).addEventListener(ev, () => { $("psDirty").style.display = ""; psMarkRefresh(); }));
+});
+(() => {
+  const box = $("psMarkBox"), stage = $("psStage");
+  let grab = null;
+  box.addEventListener("pointerdown", ev => {
+    const b = box.getBoundingClientRect();
+    grab = { dx: ev.clientX - b.left, dy: ev.clientY - b.top }; box.setPointerCapture(ev.pointerId); box.style.cursor = "grabbing"; ev.preventDefault();
+  });
+  box.addEventListener("pointermove", ev => {
+    if (!grab) return;
+    const s = stage.getBoundingClientRect(), b = box.getBoundingClientRect();
+    const roomX = s.width - b.width, roomY = s.height - b.height;
+    psPos = { x: roomX > 0 ? Math.min(1, Math.max(0, (ev.clientX - grab.dx - s.left) / roomX)) : 0,
+              y: roomY > 0 ? Math.min(1, Math.max(0, (ev.clientY - grab.dy - s.top) / roomY)) : 0 };
+    psPlaceMark(); $("psDirty").style.display = "";
+  });
+  const drop = () => { grab = null; box.style.cursor = "grab"; };
+  box.addEventListener("pointerup", drop); box.addEventListener("pointercancel", drop);
+})();
+$("btnPsCorner").addEventListener("click", () => { psPos = { x: 0.01, y: 0.98 }; psPlaceMark(); $("psDirty").style.display = ""; });
+$("btnPsFrame").addEventListener("click", () => psLoadFrame(true));
 $("btnPsSave").addEventListener("click", async () => {
-  const body = { enabled: $("psEnabled").checked, interval_minutes: Number($("psMinutes").value), label: $("psLabel").value.trim() };
+  const body = { enabled: $("psEnabled").checked, interval_minutes: Number($("psMinutes").value), ...psForm() };
   if (body.enabled && !(ps && ps.settings.enabled) &&
       !confirm("Switch the snapshot link on?\n\nAnyone who can reach port " + (ps ? ps.port : 9997) + " will be able to see a still picture of the camera. Nothing else is shared.")) return;
   try {

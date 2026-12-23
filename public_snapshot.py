@@ -18,6 +18,13 @@ The picture is the clean camera view, read through the internal camera relay
 cannot be read the last good picture stays; one that is more than a day old
 is no longer served.
 
+A small mark can be put on it: a line of text or one of the sponsor logos,
+at any place and size (settings mark, label, logo, mark_x, mark_y,
+mark_size). The camera frame is kept without the mark (clean.jpg) and the
+mark is drawn on a copy with Pillow, so the settings page can show exactly
+what will be shared before anything is saved, and a change of mark needs no
+new frame from the camera.
+
 Files: public_snapshot.json (settings) in the config folder; the picture and
 the status file live in memory (/dev/shm), never on the config disk.
 CLI:  public_snapshot.py run     the loop start.sh keeps running
@@ -39,7 +46,7 @@ SETTINGS_FILE = os.path.join(CONFIG_DIR, "public_snapshot.json")
 _SHM = "/dev/shm" if os.path.isdir("/dev/shm") else os.getenv("VANTAGECAM_RUNTIME_DIR", "/tmp/vantagecam")
 IMAGE_DIR = os.getenv("PUBLIC_SNAPSHOT_DIR", os.path.join(_SHM, "vantagecam_public"))
 IMAGE_FILE = os.path.join(IMAGE_DIR, "snapshot.jpg")
-LABEL_FILE = os.path.join(IMAGE_DIR, "label.txt")
+CLEAN_FILE = os.path.join(IMAGE_DIR, "clean.jpg")       # the frame without the mark
 STATUS_FILE = os.path.join(IMAGE_DIR, "status.json")   # in memory too: it changes every few seconds
 ROUTE = "/snapshot.jpg"
 FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -47,7 +54,15 @@ FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 MAX_W, MAX_H = 1920, 1080        # Windy can skip pictures larger than this
 MAX_SERVE_AGE = 24 * 3600        # an older picture is not "the latest" any more
 RETRY_SECONDS = 60               # after a failed grab
-DEFAULTS = {"enabled": False, "interval_minutes": 5, "label": ""}
+MARKS = ("none", "text", "logo")
+# Where the mark sits: mark_x / mark_y are its top-left corner as a share of
+# the room left over (0 = left / top edge, 1 = right / bottom edge), so it can
+# never hang outside the picture; mark_size is its height as a share of the
+# picture's height.
+SIZE_MIN, SIZE_MAX = 0.02, 0.5
+DEFAULTS = {"enabled": False, "interval_minutes": 5, "label": "",
+            "mark": "text", "logo": "", "mark_x": 0.01, "mark_y": 0.98, "mark_size": 0.045}
+LOGO_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 
 def port():
@@ -92,9 +107,57 @@ def clean_label(text):
     return "".join(c for c in text if c.isprintable())[:60].strip()
 
 
+def _share(value, default, low=0.0, high=1.0):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    if value != value:               # NaN
+        return default
+    return round(max(low, min(high, value)), 4)
+
+
+def clean_logo(value):
+    """'slot/MODE/file.png' naming one sponsor logo, or '' - never a path
+    that could leave the sponsor folders."""
+    parts = str(value or "").split("/")
+    if len(parts) != 3:
+        return ""
+    slot, mode, name = parts
+    try:
+        import sponsors
+        slots, modes = sponsors.SLOTS, sponsors.MODES
+    except Exception:
+        return ""
+    if slot not in slots or mode not in modes:
+        return ""
+    if name != os.path.basename(name) or name.startswith(".") or "\\" in name or "\x00" in name:
+        return ""
+    if os.path.splitext(name)[1].lower() not in LOGO_EXTS:
+        return ""
+    return f"{slot}/{mode}/{name}"
+
+
+def logo_path(logo):
+    """Full path of a chosen sponsor logo, or None when it is not there."""
+    logo = clean_logo(logo)
+    if not logo:
+        return None
+    import sponsors
+    slot, mode, name = logo.split("/")
+    if name not in sponsors.scan(slot, mode):
+        return None
+    return os.path.join(sponsors.ADS_BASE, slot, mode, name)
+
+
 def sanitize(raw):
     raw = raw if isinstance(raw, dict) else {}
     s = {"enabled": bool(raw.get("enabled", DEFAULTS["enabled"]))}
+    s["mark"] = raw.get("mark") if raw.get("mark") in MARKS else DEFAULTS["mark"]
+    s["logo"] = clean_logo(raw.get("logo", ""))
+    s["mark_x"] = _share(raw.get("mark_x"), DEFAULTS["mark_x"])
+    s["mark_y"] = _share(raw.get("mark_y"), DEFAULTS["mark_y"])
+    s["mark_size"] = _share(raw.get("mark_size"), DEFAULTS["mark_size"], SIZE_MIN, SIZE_MAX)
     try:
         minutes = int(float(raw.get("interval_minutes", DEFAULTS["interval_minutes"])))
     except (TypeError, ValueError):
@@ -134,14 +197,59 @@ def image_age(now=None):
         return None
 
 
+def logo_choices():
+    """Every sponsor logo that can be the mark: [{"id", "label"}]."""
+    try:
+        import sponsors
+    except Exception:
+        return []
+    names = {"topleft": "top left", "topright": "top right", "DAY": "day", "NIGHT": "night"}
+    out = []
+    for slot in sponsors.SLOTS:
+        for mode in sponsors.MODES:
+            for name in sponsors.scan(slot, mode):
+                if os.path.splitext(name)[1].lower() in LOGO_EXTS:
+                    out.append({"id": f"{slot}/{mode}/{name}",
+                                "label": f"{name} ({names.get(slot, slot)}, {names.get(mode, mode)})"})
+    return out
+
+
+def mark_preview(raw):
+    """What the settings page needs to show a mark that is not saved yet:
+    the mark as a PNG (base64) and its size next to the frame's size."""
+    import base64
+    import io
+    settings = sanitize(raw)
+    base = (MAX_W, MAX_H)
+    try:
+        with open(CLEAN_FILE, "rb") as f:
+            base = jpeg_size(f.read()) or base
+    except OSError:
+        pass
+    mark = render_mark(settings, base[0], base[1])
+    out = {"settings": settings, "base_w": base[0], "base_h": base[1], "w": 0, "h": 0, "png": "", "note": ""}
+    if mark is None:
+        if settings["mark"] == "logo":
+            out["note"] = "Choose a logo" if not settings["logo"] else "That logo is no longer there"
+        elif settings["mark"] == "text" and not settings["label"]:
+            out["note"] = "Type the text to show"
+        return out
+    buf = io.BytesIO()
+    mark.save(buf, "PNG")
+    out.update(w=mark.width, h=mark.height, png=base64.b64encode(buf.getvalue()).decode())
+    return out
+
+
 def view(now=None):
     status = _read_json(STATUS_FILE, {})
     age = image_age(now)
-    return {"settings": load_settings(), "port": port(), "route": ROUTE,
+    return {"settings": load_settings(), "port": port(), "route": ROUTE, "logos": logo_choices(),
+            "size_min": SIZE_MIN, "size_max": SIZE_MAX,
             "status": {"listening": bool(status.get("listening")) and time.time() - status.get("seen", 0) < 90,
                        "listen_error": status.get("listen_error", ""),
                        "last_ok": status.get("last_ok", 0), "error": status.get("error", ""),
                        "has_image": age is not None and age <= MAX_SERVE_AGE,
+                       "drawn": status.get("drawn", 0),
                        "width": status.get("width", 0), "height": status.get("height", 0),
                        "bytes": status.get("bytes", 0)}}
 
@@ -150,24 +258,141 @@ def view(now=None):
 #  Taking the picture
 # ==============================================================================
 
-def grab_command(source, output, label=""):
+def grab_command(source, output):
     """FFmpeg: one frame from the camera relay, scaled down to fit 1920x1080
     (never up), as a JPEG. Input options mirror the admin page's snapshot."""
     vf = (f"scale=w='min({MAX_W},iw)':h='min({MAX_H},ih)':force_original_aspect_ratio=decrease"
           ":force_divisible_by=2")
-    label = clean_label(label)
-    if label and os.path.exists(FONT_PATH):
-        # The text goes through a file and is drawn as it is (expansion=none),
-        # so nothing typed in the WebUI is ever read as a filter option
-        with open(LABEL_FILE, "w", encoding="utf-8") as f:
-            f.write(label)
-        vf += (f",drawtext=fontfile={FONT_PATH}:textfile={LABEL_FILE}:expansion=none:fontcolor=white@0.9"
-               ":fontsize=h/40:box=1:boxcolor=black@0.45:boxborderw=8:x=20:y=h-th-20")
     rtsp = ["-rtsp_transport", "tcp", "-buffer_size", "4194304", "-max_delay", "500000",
             "-timeout", "8000000"] if source.lower().startswith(("rtsp://", "rtsps://")) else []
     return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *rtsp,
             "-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err", "-i", source,
             "-frames:v", "1", "-vf", vf, "-q:v", "3", "-an", "-f", "mjpeg", output]
+
+
+# ==============================================================================
+#  The mark (text or sponsor logo) - drawn with Pillow
+# ==============================================================================
+
+def render_mark(settings, base_w, base_h):
+    """The mark as a transparent picture sized for a base_w x base_h frame,
+    or None when there is nothing to draw (no mark chosen, empty text, logo
+    gone, Pillow missing)."""
+    kind = settings.get("mark")
+    if kind not in ("text", "logo") or base_w < 16 or base_h < 16:
+        return None
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    height = max(8, int(round(base_h * settings["mark_size"])))
+    if kind == "logo":
+        path = logo_path(settings.get("logo"))
+        if not path:
+            return None
+        try:
+            with Image.open(path) as im:
+                im.load()
+                logo = im.convert("RGBA")
+        except Exception:
+            return None
+        width = max(1, int(round(logo.width * height / logo.height)))
+        if width > base_w:           # a very wide logo: fit the width instead
+            width, height = base_w, max(1, int(round(logo.height * base_w / logo.width)))
+        return logo.resize((width, height), Image.LANCZOS)
+    text = clean_label(settings.get("label"))
+    if not text:
+        return None
+    pad = max(2, height // 5)
+    size = max(6, height - 2 * pad)
+    try:
+        font = ImageFont.truetype(FONT_PATH, size)
+    except OSError:
+        try:
+            font = ImageFont.load_default(size)
+        except Exception:
+            return None
+    left, _top, right, _bottom = font.getbbox(text, anchor="lm")
+    width = int(right - left) + 2 * pad
+    mark = Image.new("RGBA", (width, height), (0, 0, 0, 115))
+    ImageDraw.Draw(mark).text((pad - left, height / 2), text, font=font, anchor="lm",
+                              fill=(255, 255, 255, 230))
+    if width > base_w:               # text wider than the picture: shrink the whole mark
+        mark = mark.resize((base_w, max(1, int(round(height * base_w / width)))), Image.LANCZOS)
+    return mark
+
+
+def mark_box(settings, base_w, base_h, mark_w, mark_h):
+    """(x, y) in pixels of the mark's top-left corner."""
+    return (int(round((base_w - mark_w) * settings["mark_x"])),
+            int(round((base_h - mark_h) * settings["mark_y"])))
+
+
+def compose(settings, clean_bytes):
+    """JPEG bytes of the frame with the mark on it. The frame itself comes
+    back unchanged when there is no mark to draw."""
+    try:
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(clean_bytes)) as im:
+            base = im.convert("RGB")
+        mark = render_mark(settings, base.width, base.height)
+        if mark is None:
+            return clean_bytes
+        base.paste(mark, mark_box(settings, base.width, base.height, mark.width, mark.height), mark)
+        out = io.BytesIO()
+        base.save(out, "JPEG", quality=90)
+        return out.getvalue()
+    except Exception:
+        return clean_bytes           # the picture matters more than the mark
+
+
+def _write_bytes(path, data):
+    tmp = f"{path}.{os.getpid()}.part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def publish(settings=None, now=None, taken=None):
+    """Draw the mark on the kept camera frame and make that the shared
+    picture. Called after every new frame and when the mark is changed.
+    Returns (width, height, bytes) or None when there is no frame."""
+    settings = settings or load_settings()
+    try:
+        with open(CLEAN_FILE, "rb") as f:
+            clean = f.read()
+        taken = os.path.getmtime(CLEAN_FILE) if taken is None else taken
+    except OSError:
+        return None
+    data = compose(settings, clean)
+    size = jpeg_size(data) or jpeg_size(clean)
+    if size is None:
+        return None
+    _write_bytes(IMAGE_FILE, data)
+    os.utime(IMAGE_FILE, (taken, taken))      # its age is the camera frame's age
+    write_status(width=size[0], height=size[1], bytes=len(data), drawn=int(time.time()))
+    return size[0], size[1], len(data)
+
+
+def preview_frame(max_age=900):
+    """The camera frame without the mark, for the settings page: the kept
+    one, or a new one when there is none or it is old. None when the camera
+    gives nothing."""
+    try:
+        if time.time() - os.path.getmtime(CLEAN_FILE) <= max_age:
+            with open(CLEAN_FILE, "rb") as f:
+                return f.read()
+    except OSError:
+        pass
+    ok, _message = capture(publish_it=load_settings()["enabled"])
+    if not ok:
+        return None
+    try:
+        with open(CLEAN_FILE, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def jpeg_size(data):
@@ -198,9 +423,10 @@ def _safe(message):
         return "the camera picture could not be read"
 
 
-def capture(settings=None, source=None, run=subprocess.run, now=None):
+def capture(settings=None, source=None, run=subprocess.run, now=None, publish_it=True):
     """Take one picture. Returns (ok, message). The old picture is replaced
-    only by a complete new one."""
+    only by a complete new one. publish_it=False keeps the frame for the
+    settings page without sharing it (the feature is off)."""
     settings = settings or load_settings()
     if source is None:
         try:
@@ -211,14 +437,11 @@ def capture(settings=None, source=None, run=subprocess.run, now=None):
     if not source:
         write_status(error="no camera is set up")
         return False, "no camera is set up"
-    tmp = IMAGE_FILE + ".tmp"
+    tmp = f"{CLEAN_FILE}.{os.getpid()}.tmp"
     try:
         os.makedirs(IMAGE_DIR, exist_ok=True)
-        proc = run(grab_command(source, tmp, settings["label"]), stdout=subprocess.DEVNULL,
+        proc = run(grab_command(source, tmp), stdout=subprocess.DEVNULL,
                    stderr=subprocess.PIPE, timeout=30)
-        if proc.returncode != 0 and settings["label"] and b"drawtext" in (proc.stderr or b""):
-            # An FFmpeg built without the text filter: the picture matters more than the label
-            proc = run(grab_command(source, tmp), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
         err = (proc.stderr or b"").decode("utf-8", "replace").strip()
         message = "" if proc.returncode == 0 else (err.splitlines()[-1] if err else f"ffmpeg exited {proc.returncode}")
     except subprocess.TimeoutExpired:
@@ -243,10 +466,12 @@ def capture(settings=None, source=None, run=subprocess.run, now=None):
             pass
         write_status(error=message[:200])
         return False, message[:200]
-    os.replace(tmp, IMAGE_FILE)
-    write_status(error="", last_ok=int(time.time() if now is None else now),
-                 width=size[0], height=size[1], bytes=len(data))
-    return True, f"{size[0]}x{size[1]}, {len(data) // 1024} KB"
+    os.replace(tmp, CLEAN_FILE)
+    if not publish_it:
+        return True, f"{size[0]}x{size[1]}"
+    write_status(error="", last_ok=int(time.time() if now is None else now))
+    done = publish(settings) or (size[0], size[1], len(data))
+    return True, f"{done[0]}x{done[1]}, {done[2] // 1024} KB"
 
 
 # ==============================================================================
@@ -336,10 +561,11 @@ def run():
             server.shutdown()
             server.server_close()
             server = None
-            try:
-                os.remove(IMAGE_FILE)
-            except OSError:
-                pass
+            for leftover in (IMAGE_FILE, CLEAN_FILE):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
             print("[Snapshot] switched off - the port is closed", flush=True)
             write_status(listening=False, seen=int(now))
         last_enabled = settings["enabled"]
