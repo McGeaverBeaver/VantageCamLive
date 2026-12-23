@@ -518,7 +518,7 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/ha/rules` | POST | Save presence rules (`{enabled, rules}`) — applied immediately |
 | `/api/ha/test` | POST | Check the HA URL and token |
 | `/api/titles` | GET \| POST | Weather-alert titles: settings (`enabled`, `default_title`, `template`, `vertical_default_title`, `kinds`) and what is in force |
-| `/api/rollover` | GET \| POST | Sunrise broadcast rollover: settings (`main_enabled`, `vertical_enabled`, `minutes_before`), next sunrise and rollover time, last result per stream |
+| `/api/rollover` | GET \| POST | Sunrise broadcast rollover: settings (`main_enabled`, `vertical_enabled`, `minutes_before`, `main_last`, `on_alert`), next sunrise and rollover time, last result per stream |
 | `/api/rollover/now` | POST | Roll one stream over now: `{"stream": "main" \| "vertical"}` |
 | `/api/snapshot` | GET \| POST | Snapshot link: settings (`enabled`, `interval_minutes`, `mark` = `none` \| `text` \| `logo`, `label`, `logo`, `mark_x`, `mark_y`, `mark_size`), the sponsor logos to choose from, and status |
 | `/api/snapshot/image` | GET | The picture the snapshot link is serving |

@@ -504,9 +504,27 @@ def tick(now=None, yt_module=None):
     if actions:
         state = apply(actions, state, yt_module.client(), now, _log, _record)
         yt_module.invalidate_snapshot()
+    _roll_over_for_new_alert(state, now)
     if json.dumps(state, sort_keys=True) != before:
         save_state(state)
     return state
+
+
+def _roll_over_for_new_alert(state, now):
+    """Once per alert, when its title is on a broadcast: tell the rollover
+    (it does nothing unless "fresh broadcast for a new alert" is on)."""
+    alert = state.get("alert") or ""
+    if not alert:
+        state.pop("rolled_for", None)
+        return
+    if state.get("rolled_for") == alert or not state.get("titles"):
+        return
+    state["rolled_for"] = alert
+    try:
+        import broadcast_rollover
+        broadcast_rollover.alert_started(alert, now, _log)
+    except Exception as e:
+        _log(f"[Titles] rollover for the new alert not asked for ({type(e).__name__}: {e})")
 
 
 def run():

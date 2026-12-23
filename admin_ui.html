@@ -1346,6 +1346,11 @@
           <div style="flex:1;min-width:0"><div style="font-weight:700">Keep the main stream as the channel&rsquo;s live link</div>
             <div class="muted">YouTube sends your channel&rsquo;s /live address to the broadcast that started most recently. With this on, whenever a new vertical broadcast starts (a rollover, or automatic recovery after an outage), the main stream moves to a fresh broadcast right after it, so the main one is always the newest. Each time, the main broadcast gets a new video link and its current run ends; the picture keeps running. At sunrise the vertical stream always goes first and the main stream last.</div></div>
         </div>
+        <div class="sched-master" id="roAlertMaster" style="margin-top:10px">
+          <label class="sw"><input type="checkbox" id="roAlert"><i></i></label>
+          <div style="flex:1;min-width:0"><div style="font-weight:700">Start a fresh broadcast when a new weather alert begins</div>
+            <div class="muted">Needs Alert titles switched on. When a new alert goes into the title, the streams switched on above also move to a fresh broadcast that goes live with that alert title, so YouTube shows it as a new live video. At most once every 6 hours per stream, because YouTube sends a viewer no more than 3 notifications a day from one channel. When the alert ends, only the title changes back.</div></div>
+        </div>
         <div class="lf-form">
           <label>Minutes before sunrise <span class="muted">(0 to 120)</span>
             <input type="number" id="roMinutes" min="0" max="120" step="1"></label>
@@ -2544,12 +2549,13 @@ function renderRollover(fill) {
   if (!ro) return;
   const s = ro.settings, m = ro.streams.main, v = ro.streams.vertical, tz = esc(ro.location.timezone);
   if (fill) {
-    $("roMain").checked = s.main_enabled; $("roVert").checked = s.vertical_enabled; $("roLast").checked = !!s.main_last;
+    $("roMain").checked = s.main_enabled; $("roVert").checked = s.vertical_enabled; $("roLast").checked = !!s.main_last; $("roAlert").checked = !!s.on_alert;
     $("roMinutes").value = s.minutes_before; $("roDirty").style.display = "none";
   }
   $("roMainMaster").classList.toggle("on", s.main_enabled);
   $("roVertMaster").classList.toggle("on", s.vertical_enabled);
   $("roLastMaster").classList.toggle("on", !!s.main_last);
+  $("roAlertMaster").classList.toggle("on", !!s.on_alert);
   const any = s.main_enabled || s.vertical_enabled, running = m.running || v.running;
   const failed = [m, v].some(x => x.enabled && x.last_status === "failed");
   $("roPill").textContent = running ? "Rolling over" : !any ? "Off" : failed ? "Last one failed" : "On";
@@ -2575,7 +2581,7 @@ async function loadRollover(quiet) {
   }
 }
 setInterval(() => { if (viewOpen("rollover")) loadRollover(true); }, 5000);
-["roMain", "roVert", "roLast", "roMinutes"].forEach(id => {
+["roMain", "roVert", "roLast", "roAlert", "roMinutes"].forEach(id => {
   ["input", "change"].forEach(ev => $(id).addEventListener(ev, () => { $("roDirty").style.display = ""; }));
 });
 $("btnRoSave").addEventListener("click", async () => {
@@ -2585,7 +2591,7 @@ $("btnRoSave").addEventListener("click", async () => {
       !confirm("Roll the main broadcast over every day before sunrise?\n\nEach day the current broadcast ends and a new one starts, with a new video link. The current uptime run ends at the first rollover.")) return;
   if ($("roLast").checked && !(ro && ro.settings.main_last) &&
       !confirm("Keep the main stream as the channel's live link?\n\nEvery time a new vertical broadcast starts, the main broadcast ends and a new one takes over, with a new video link. The picture keeps running.")) return;
-  const body = { main_enabled: $("roMain").checked, vertical_enabled: $("roVert").checked, minutes_before: minutes, main_last: $("roLast").checked };
+  const body = { main_enabled: $("roMain").checked, vertical_enabled: $("roVert").checked, minutes_before: minutes, main_last: $("roLast").checked, on_alert: $("roAlert").checked };
   try {
     const r = await api("/api/rollover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     ro = r; $("roDirty").style.display = "none"; renderRollover(true); toast(r.message);

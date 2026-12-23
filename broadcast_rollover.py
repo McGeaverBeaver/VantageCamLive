@@ -4,9 +4,23 @@
 Sunrise broadcast rollover: shortly before local sunrise, hand a YouTube
 stream over from its running broadcast to a fresh one.
 
-A broadcast that runs for weeks is one endless video: YouTube keeps no replay
-of it (only streams under 12 hours are archived) and it never shows up as a
-new live video. Rolling over once a day gives every day its own video.
+A broadcast that runs for weeks is one endless video that never shows up as a
+new live video. Rolling over gives the channel a new live video (and
+subscribers with "All notifications" a new "is live" notification).
+
+REPLAYS / ARCHIVE (decided with Bob, 2026-12-23: not wanted for now).
+A rollover does NOT by itself leave a replay of each day. YouTube only
+archives streams under 12 hours ("If your stream exceeds 12 hours, it may not
+be captured at all", https://support.google.com/youtube/answer/6247592), and
+a sunrise-to-sunrise broadcast runs about 24. If replays are ever wanted, the
+way is a second daily rollover (for example at sunset) so every broadcast
+stays under 12 hours; nothing here does that today.
+
+NOTIFICATIONS. YouTube sends a viewer at most 3 notifications per channel in
+24 hours, counting every new live broadcast of both streams
+(https://support.google.com/youtube/answer/7389684). Sunrise uses one per
+rolled-over stream; the weather-alert rollover (on_alert) is kept to one per
+stream per ALERT_MIN_GAP for that reason.
 
 Everything is OFF by default, per stream (main 16:9, vertical 9:16).
 
@@ -66,7 +80,8 @@ HOLD_FILE = os.path.join(CONFIG_DIR, "rollover_hold")
 
 STREAMS = ("main", "vertical")
 LABELS = {"main": "Main 16:9", "vertical": "Vertical 9:16"}
-DEFAULTS = {"main_enabled": False, "vertical_enabled": False, "minutes_before": 5,
+ALERT_MIN_GAP = 6 * 3600      # a stream is rolled over for a weather alert at most this often
+DEFAULTS = {"main_enabled": False, "vertical_enabled": False, "on_alert": False, "minutes_before": 5,
             "main_last": False}
 # YouTube sends a channel's /live address (and the "live" badge on the channel
 # page) to the public broadcast that started most recently. So the vertical
@@ -135,7 +150,7 @@ def _write_json(path, data):
 def sanitize(raw):
     raw = raw if isinstance(raw, dict) else {}
     out = dict(DEFAULTS)
-    for key in ("main_enabled", "vertical_enabled", "main_last"):
+    for key in ("main_enabled", "vertical_enabled", "main_last", "on_alert"):
         out[key] = raw.get(key) is True
     try:
         minutes = int(float(raw.get("minutes_before", DEFAULTS["minutes_before"])))
@@ -216,14 +231,44 @@ def hold_active(now=None):
 
 # ---- "Roll over now" ---------------------------------------------------------
 
-def request_now(stream, now=None):
+def request_now(stream, now=None, reason="manual"):
     if stream not in STREAMS:
         raise ValueError("unknown stream")
     now = time.time() if now is None else now
     data = _read_json(REQUEST_FILE, {})
     data = data if isinstance(data, dict) else {}
-    data[stream] = int(now)
+    data[stream] = int(now) if reason == "manual" else {"at": int(now), "reason": reason}
     _write_json(REQUEST_FILE, data)
+
+
+def alert_started(name, now=None, log=None):
+    """A new weather alert just went into the titles. With on_alert on, ask
+    for a rollover of every stream whose sunrise rollover is switched on, so
+    the alert starts a fresh broadcast (a new live video, a new notification).
+    At most once per stream per ALERT_MIN_GAP. Returns the streams asked for."""
+    now = time.time() if now is None else now
+    settings = load_settings()
+    if not settings["on_alert"]:
+        return []
+    state = load_state()
+    asked = []
+    for stream in START_ORDER:
+        if not settings[f"{stream}_enabled"]:
+            continue
+        st = state["streams"][stream]
+        if st["job"]:
+            continue
+        if st["last_status"] == "ok" and now - st["last_at"] < ALERT_MIN_GAP:
+            if log:
+                log(f"[Rollover] {LABELS[stream]}: not rolled over for '{name}' "
+                    f"(it was rolled over less than {ALERT_MIN_GAP // 3600} hours ago)")
+            continue
+        request_now(stream, now, reason="alert")
+        asked.append(stream)
+    if asked and log:
+        log(f"[Rollover] new weather alert '{name}': rollover asked for "
+            + " and ".join(LABELS[s] for s in asked))
+    return asked
 
 
 def main_after_vertical(reason, now=None, log=None):
@@ -248,7 +293,8 @@ def main_after_vertical(reason, now=None, log=None):
 
 
 def take_request(stream, now):
-    """True once for a fresh request for this stream; the request is removed."""
+    """"manual" or "alert" once for a fresh request for this stream, else
+    False; the request is removed."""
     data = _read_json(REQUEST_FILE, {})
     if not isinstance(data, dict) or stream not in data:
         return False
@@ -260,7 +306,12 @@ def take_request(stream, now):
             os.remove(REQUEST_FILE)
     except OSError:
         pass
-    return isinstance(at, (int, float)) and 0 <= now - at <= REQUEST_MAX_AGE
+    reason = "manual"
+    if isinstance(at, dict):
+        at, reason = at.get("at"), "alert"
+    if isinstance(at, (int, float)) and 0 <= now - at <= REQUEST_MAX_AGE:
+        return reason
+    return False
 
 
 # ==============================================================================
@@ -680,16 +731,20 @@ def tick(now=None, yt_module=None, log=_log, record=_record):
         st["checked"] = int(now)
         day = local_day(now).isoformat()
         ok, reason, broadcast, stream_id = preflight(stream, _fresh_snapshot(yt_module), now,
-                                                     scheduled=not manual)
+                                                     scheduled=manual != "manual")
         if ok:
             st["job"] = new_job(stream, broadcast, stream_id, day, now, manual)
             st["waiting"] = ""
-            log(f"[Rollover] {LABELS[stream]}: starting ({'asked for by hand' if manual else 'before sunrise'}) "
+            why = {"manual": "asked for by hand", "alert": "a new weather alert"}.get(manual, "before sunrise")
+            log(f"[Rollover] {LABELS[stream]}: starting ({why}) "
                 f"from '{broadcast.get('title', '')}' ({broadcast.get('id')})")
             record(f"{LABELS[stream]} broadcast rollover started", "info")
             save_state(state)
             return True
-        if reason == "fresh":
+        if reason == "fresh" and manual == "alert":
+            log(f"[Rollover] {LABELS[stream]}: not rolled over for the weather alert "
+                "(the running broadcast started less than two hours ago)")
+        elif reason == "fresh":
             note = "Skipped: the running broadcast started less than two hours ago"
             st.update(last_at=int(now), last_status="skipped", last_note=note, closed_date=day, waiting="")
             log(f"[Rollover] {LABELS[stream]}: {note}")

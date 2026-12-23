@@ -238,7 +238,7 @@ class RolloverTest(unittest.TestCase):
     def test_everything_is_off_by_default(self):
         s = self.ro.load_settings()
         self.assertEqual(s, {"main_enabled": False, "vertical_enabled": False, "minutes_before": 5,
-                             "main_last": False})
+                             "main_last": False, "on_alert": False})
         self.assertFalse(self.tick("2026-12-23 07:48"))
         self.assertEqual(self.yt.calls, [])
         self.assertEqual(self.mod.snapshots, 0)
@@ -246,7 +246,7 @@ class RolloverTest(unittest.TestCase):
     def test_settings_are_cleaned(self):
         s = self.ro.save_settings({"main_enabled": "yes", "vertical_enabled": True, "minutes_before": 500})
         self.assertEqual(s, {"main_enabled": False, "vertical_enabled": True, "minutes_before": 120,
-                             "main_last": False})
+                             "main_last": False, "on_alert": False})
         self.assertEqual(self.ro.save_settings({"minutes_before": -3})["minutes_before"], 0)
         self.assertEqual(self.ro.save_settings({"minutes_before": "abc"})["minutes_before"], 5)
 
@@ -323,7 +323,7 @@ class RolloverTest(unittest.TestCase):
         self.assertEqual(self.yt.live("S2"), ["oldv"])
         self.assertFalse(self.ro.main_after_vertical("test", now + 600))   # flapping vertical stream
         self.assertTrue(self.ro.main_after_vertical("test", now + 3600))
-        self.ro.save_settings({"main_last": False})
+        self.ro.save_settings({"main_last": False, "on_alert": False})
         self.assertFalse(self.ro.main_after_vertical("test", now + 9000))
 
     def test_vertical_switched_off_is_skipped_with_the_reason(self):
@@ -553,6 +553,63 @@ class RolloverTest(unittest.TestCase):
         titles = self.titles.load_state()["titles"]
         self.assertEqual(list(titles), ["new1"])
         self.assertEqual(titles["new1"]["original"], TITLE)
+
+    # ---- a new weather alert -----------------------------------------------------
+
+    def test_new_alert_starts_a_fresh_broadcast_only_when_switched_on(self):
+        self.ro.save_settings({"main_enabled": True, "vertical_enabled": True})
+        now = at("2026-12-23 14:00")
+        self.assertEqual(self.ro.alert_started("Snow Squall Warning", now), [])
+        self.ro.save_settings({"main_enabled": True, "vertical_enabled": True, "on_alert": True})
+        self.assertEqual(self.ro.alert_started("Snow Squall Warning", now), ["vertical", "main"])
+        self.run_until_idle(now)
+        self.assertEqual(self.yt.live("S2"), ["new1"])
+        self.assertEqual(self.yt.live("S1"), ["new2"])
+        self.assertTrue(any("a new weather alert" in line for line in self.log))
+
+    def test_alert_rollover_only_for_streams_that_are_switched_on(self):
+        self.ro.save_settings({"vertical_enabled": True, "on_alert": True})
+        now = at("2026-12-23 14:00")
+        self.assertEqual(self.ro.alert_started("Snow Squall Warning", now), ["vertical"])
+        self.run_until_idle(now)
+        self.assertEqual(self.yt.live("S1"), ["old1"])
+
+    def test_alerts_close_together_roll_over_once(self):
+        self.ro.save_settings({"main_enabled": True, "on_alert": True})
+        now = at("2026-12-23 14:00")
+        self.ro.alert_started("Snow Squall Warning", now)
+        end = self.run_until_idle(now)
+        self.assertEqual(self.ro.alert_started("Winter Storm Warning", end + 3600, self.log.append), [])
+        self.assertTrue(any("less than 6 hours ago" in line for line in self.log))
+        self.assertEqual(self.ro.alert_started("Winter Storm Warning", end + self.ro.ALERT_MIN_GAP + 1), ["main"])
+
+    def test_alert_right_after_a_fresh_broadcast_does_not_roll_over_or_use_up_the_day(self):
+        self.ro.save_settings({"main_enabled": True, "on_alert": True})
+        now = at("2026-12-23 03:00")
+        self.yt.b["old1"]["actual_start"] = "2026-12-23T07:30:00Z"      # 2:30 AM local
+        self.ro.alert_started("Snow Squall Warning", now)
+        self.run_until_idle(now)
+        self.assertEqual(self.yt.live("S1"), ["old1"])
+        self.assertEqual(self.stream()["closed_date"], "")
+
+    def test_alert_titles_ask_once_per_alert_and_not_when_it_ends(self):
+        asked = []
+        self.ro.alert_started = lambda name, now=None, log=None: asked.append(name)
+        state = self.titles.new_state()
+        self.titles._roll_over_for_new_alert(state, 100)                # no alert
+        state["alert"] = "Snow Squall Warning"
+        self.titles._roll_over_for_new_alert(state, 100)                # title not on a broadcast yet
+        state["titles"] = {"old1": {"set": ALERT_TITLE, "original": TITLE, "role": "primary"}}
+        self.titles._roll_over_for_new_alert(state, 100)
+        self.titles._roll_over_for_new_alert(state, 200)
+        self.assertEqual(asked, ["Snow Squall Warning"])
+        state["alert"], state["titles"] = "", {}                        # alert over: title back, no restart
+        self.titles._roll_over_for_new_alert(state, 300)
+        self.assertEqual(asked, ["Snow Squall Warning"])
+        state["alert"] = "Snow Squall Warning"
+        state["titles"] = {"old1": {"set": ALERT_TITLE, "original": TITLE, "role": "primary"}}
+        self.titles._roll_over_for_new_alert(state, 400)
+        self.assertEqual(len(asked), 2)
 
     # ---- view ------------------------------------------------------------------
 
