@@ -10,8 +10,7 @@ government weather warnings and sponsor logos, and sends it to YouTube around th
 When the camera or the connection has a problem, it keeps the broadcast alive and puts
 things right by itself. Everything is run from an admin page that works on a phone.
 
-A [Cook's Bay Labs](https://cooksbaylabs.dev) project. See it live at
-[simcoelocal.com](https://simcoelocal.com/).
+A [Cook's Bay Labs](https://cooksbaylabs.dev) project.
 
 - [Features](#features)
 - [Install](#install)
