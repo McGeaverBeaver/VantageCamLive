@@ -1665,7 +1665,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", csp or
                          "default-src 'self'; img-src 'self' data: https://i.ytimg.com; "
                          "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
-                         "connect-src 'self'; "
+                         "connect-src 'self'; font-src 'self' data:; "
                          "frame-src https://www.youtube-nocookie.com https://www.youtube.com; "
                          "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 
