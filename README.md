@@ -88,6 +88,7 @@ Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *
 - **Flashing Warnings** — Extreme weather alerts flash red to grab attention
 - **Self-Healing Assets** — Weather icons auto-download/repair on boot
 - **Alert titles** *(optional)* — while a weather alert is in force the YouTube broadcast title names it ("🔴 LIVE: Snow Squall Warning! 🌨️ …") and goes back to normal when it ends. YouTube is contacted only when the alert changes (2 quota units), a failed alert check never counts as "all clear", and a title you edit by hand is left alone (YouTube → Alert titles)
+- **Sunrise rollover** *(optional, off by default)* — shortly before local sunrise a stream moves to a fresh YouTube broadcast, so each day is its own video (YouTube keeps no replay of a broadcast longer than 12 hours). The new broadcast is created, bound to the same stream key and taken live first, and only then is the old one ended, so the encoder never restarts. Separate switches for the main 16:9 and the vertical 9:16 stream, minutes before sunrise (0–120), once per day per stream even across container restarts, sunrise worked out locally (no web service), and a "Roll over now" button (YouTube → Sunrise rollover). Each new broadcast has a new video link
 
 ### Lake Facts & Trivia
 - **Facts, legends and quizzes about your lake** — written by Google Gemini with Google Search, each one fact-checked by a second search before it is kept
@@ -756,6 +757,8 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/ha/rules` | POST | Save presence rules (`{enabled, rules}`) — applied immediately |
 | `/api/ha/test` | POST | Check the HA URL and token |
 | `/api/titles` | GET \| POST | Weather-alert titles: settings (`enabled`, `default_title`, `template`, `vertical_default_title`, `kinds`) and what is in force |
+| `/api/rollover` | GET \| POST | Sunrise broadcast rollover: settings (`main_enabled`, `vertical_enabled`, `minutes_before`), next sunrise and rollover time, last result per stream |
+| `/api/rollover/now` | POST | Roll one stream over now: `{"stream": "main" \| "vertical"}` |
 | `/api/snapshot` | GET \| POST | Snapshot link: settings (`enabled`, `interval_minutes`, `label`) and status |
 | `/api/snapshot/image` | GET | The picture the snapshot link is serving |
 

@@ -925,6 +925,17 @@ if [ "$WATCHDOG_ENABLED" = "true" ] && [ "$HAS_YOUTUBE_KEY" = "true" ]; then log
     done
 ) &
 
+# --- Sunrise broadcast rollover: shortly before sunrise, hands a stream over to
+# a fresh YouTube broadcast (broadcast_rollover.py). Only API calls: the
+# encoder keeps running. Does nothing until switched on in the WebUI.
+(
+    while true; do
+        python3 -u /broadcast_rollover.py run 2>&1 | while IFS= read -r _l; do log "$_l"; done
+        log "[Rollover] broadcast rollover daemon exited - restarting in 30s"
+        sleep 30
+    done
+) &
+
 # --- Public snapshot: one still picture at an address with no login, on its
 # own port (public_snapshot.py), for webcam maps. The port opens only when the
 # feature is switched on in the WebUI.

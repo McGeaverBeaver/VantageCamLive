@@ -431,6 +431,32 @@ def title_for_new_broadcast(template_title):
         return None
 
 
+def handover(old_id, new_id, yt=None):
+    """A broadcast rollover replaced old_id by new_id (which was created with
+    the same title). If that title is an alert title this program set, the
+    new broadcast takes over the bookkeeping, so it goes back to the normal
+    title when the alert ends, and the old broadcast gets its normal title
+    back now (it would otherwise keep the alert title for good).
+    Returns the normal title, or None when there was nothing to hand over."""
+    old_id, new_id = str(old_id), str(new_id)
+    state = load_state()
+    entry = state["titles"].get(old_id)
+    if not entry or old_id == new_id:
+        return None
+    normal = _default_for(entry.get("role", "primary"), load_settings(), entry)
+    if yt is not None and normal:
+        try:
+            yt.set_title(old_id, normal, expect=[entry["set"]])
+        except Exception:
+            pass                      # the old broadcast ends either way
+    state = load_state()              # the title loop may have saved meanwhile
+    entry = state["titles"].pop(old_id, entry)
+    state["titles"][new_id] = entry
+    state["hands_off"] = [new_id if b == old_id else b for b in state["hands_off"]]
+    save_state(state)
+    return normal or None
+
+
 # ==============================================================================
 #  Loop and view
 # ==============================================================================

@@ -1326,6 +1326,40 @@
     </div>
   </section>
 
+  <section class="view" id="view-rollover">
+    <div class="view-head"><h1>Sunrise rollover</h1><p>Shortly before sunrise, a stream can move to a fresh YouTube broadcast, so every day gets its own video. The picture keeps running: the new broadcast is started first and the old one is ended once the new one is live.</p></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Setup</h2><span class="spacer"></span><span class="pill" id="roPill">&hellip;</span></div>
+      <div class="panel-body">
+        <div class="sched-master" id="roMainMaster">
+          <label class="sw"><input type="checkbox" id="roMain"><i></i></label>
+          <div style="flex:1;min-width:0"><div style="font-weight:700">Auto-rollover Main 16:9 broadcast before sunrise</div>
+            <div class="muted">Ends the current run of the main broadcast every day. The new broadcast is a new video with a new link, so links and embeds that point at the old video stop being live. Your channel&rsquo;s /live address always follows the live one.</div></div>
+        </div>
+        <div class="sched-master" id="roVertMaster" style="margin-top:10px">
+          <label class="sw"><input type="checkbox" id="roVert"><i></i></label>
+          <div style="flex:1;min-width:0"><div style="font-weight:700">Auto-rollover Vertical 9:16 broadcast before sunrise</div>
+            <div class="muted">Skipped on days the vertical stream is switched off or not live.</div></div>
+        </div>
+        <div class="lf-form">
+          <label>Minutes before sunrise <span class="muted">(0 to 120)</span>
+            <input type="number" id="roMinutes" min="0" max="120" step="1"></label>
+        </div>
+        <table class="kv" id="roInfo" style="margin-top:12px"></table>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button id="btnRoNowMain" type="button">Roll over Main 16:9 now</button>
+          <button id="btnRoNowVert" type="button">Roll over Vertical 9:16 now</button>
+        </div>
+      </div>
+    </div>
+    <div class="savebar">
+      <span class="pill warn" id="roDirty" style="display:none">Not saved yet</span>
+      <span class="muted">Takes effect within a minute. Nothing restarts.</span>
+      <span class="spacer"></span>
+      <button id="btnRoSave" class="primary">Save</button>
+    </div>
+  </section>
+
   <section class="view" id="view-audio">
     <div class="view-head"><h1>Sound</h1><p>Choose what viewers hear. Changing it restarts the stream (a few seconds off air).</p></div>
     <div class="panel">
@@ -1565,7 +1599,7 @@ const SECTIONS = [
   { id: "home", label: "Home", ico: svgIcon('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>'), pages: [["dashboard", "Home"]] },
   { id: "onair", label: "On Air", ico: svgIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="m10.5 8 4 2.5-4 2.5z"/>'), pages: [["broadcast", "Scenes"], ["automation", "Automatic"]] },
   { id: "overlays", label: "Overlays", ico: svgIcon('<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>'), pages: [["layout", "Layout"], ["weather", "Weather"], ["sponsors", "Sponsors"], ["facts", "Lake Facts"]] },
-  { id: "youtube", label: "YouTube", ico: svgIcon('<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>'), pages: [["youtube", "Broadcasts"], ["stream", "Main stream"], ["vertical", "Vertical stream"], ["titles", "Alert titles"], ["audio", "Sound"]] },
+  { id: "youtube", label: "YouTube", ico: svgIcon('<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>'), pages: [["youtube", "Broadcasts"], ["stream", "Main stream"], ["vertical", "Vertical stream"], ["titles", "Alert titles"], ["rollover", "Sunrise rollover"], ["audio", "Sound"]] },
   { id: "system", label: "System", ico: svgIcon('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>'), pages: [["health", "Health"], ["diagnostics", "Troubleshooting"], ["logs", "Logs"], ["homeassistant", "Home Assistant"], ["snapshot", "Snapshot link"], ["settings", "Settings"]] },
 ];
 const VIEWS = SECTIONS.flatMap(sec => sec.pages.map(pg => pg[0]));
@@ -1621,6 +1655,7 @@ function lazyLoad(name) {
   else if (name === "automation") { loadScenes(); loadHA(); }
   else if (name === "vertical") loadVertical();
   else if (name === "titles") loadTitles();
+  else if (name === "rollover") loadRollover();
   else if (name === "snapshot") loadSnapshot();
   else if (name === "youtube") { loadVertical(true); renderBroadcasts(); }
   else if (name === "stream") loadEncoder();
@@ -2463,6 +2498,74 @@ $("btnAtSave").addEventListener("click", async () => {
     at = r; $("atDirty").style.display = "none"; renderTitles(true); toast(r.message);
   } catch (e) { toast("Not saved: " + e.message, true); }
 });
+
+// ---------- sunrise broadcast rollover (YouTube > Sunrise rollover) ----------
+let ro = null;
+function roLast(x) {
+  if (x.running) return `<span style="color:var(--orange)">Rolling over now: ${esc(x.running)}${x.error ? " (retrying: " + esc(x.error) + ")" : ""}</span>`;
+  if (!x.last_at) return "Never";
+  const colour = x.last_status === "ok" ? "" : ' style="color:var(--orange)"';
+  return `${esc(x.last_text)}<br><span${colour}>${esc(x.last_note)}</span>`
+       + (x.last_status === "ok" && x.last_new ? ` <a href="https://www.youtube.com/watch?v=${encodeURIComponent(x.last_new)}" target="_blank" rel="noopener">Open</a>` : "");
+}
+function renderRollover(fill) {
+  if (!ro) return;
+  const s = ro.settings, m = ro.streams.main, v = ro.streams.vertical, tz = esc(ro.location.timezone);
+  if (fill) {
+    $("roMain").checked = s.main_enabled; $("roVert").checked = s.vertical_enabled;
+    $("roMinutes").value = s.minutes_before; $("roDirty").style.display = "none";
+  }
+  $("roMainMaster").classList.toggle("on", s.main_enabled);
+  $("roVertMaster").classList.toggle("on", s.vertical_enabled);
+  const any = s.main_enabled || s.vertical_enabled, running = m.running || v.running;
+  const failed = [m, v].some(x => x.enabled && x.last_status === "failed");
+  $("roPill").textContent = running ? "Rolling over" : !any ? "Off" : failed ? "Last one failed" : "On";
+  $("roPill").className = running ? "pill warn" : !any ? "pill" : failed ? "pill err" : "pill live";
+  const next = x => !x.enabled ? "Off" : x.next_text ? `${esc(x.next_text)} <span class="muted">(${tz})</span>` : "No sunrise in the next days";
+  const rows = [
+    ["Next sunrise", ro.sunrise_text ? `${esc(ro.sunrise_text)} <span class="muted">(${tz}, worked out here for ${ro.location.lat.toFixed(2)}, ${ro.location.lon.toFixed(2)}: ${esc(ro.location.source)})</span>` : "None in the next days"],
+    ["Next rollover, Main 16:9", next(m) + (m.waiting ? `<br><span style="color:var(--orange)">Waiting: ${esc(m.waiting)}</span>` : "")],
+    ["Last rollover, Main 16:9", roLast(m)],
+    ["Next rollover, Vertical 9:16", next(v) + (v.waiting ? `<br><span style="color:var(--orange)">Waiting: ${esc(v.waiting)}</span>` : "")
+       + (s.vertical_enabled && !ro.vertical_on ? `<br><span class="muted">The vertical stream is switched off, so it will be skipped</span>` : "")],
+    ["Last rollover, Vertical 9:16", roLast(v)],
+  ];
+  if (!ro.youtube_configured) rows.unshift(["Cannot run yet", `<span style="color:var(--orange)">The YouTube sign-in is not set up (System &rsaquo; Settings)</span>`]);
+  $("roInfo").innerHTML = kvHtml(rows);
+  $("btnRoNowMain").disabled = !!m.running; $("btnRoNowVert").disabled = !!v.running;
+}
+async function loadRollover(quiet) {
+  try { ro = await api("/api/rollover"); renderRollover($("roDirty").style.display === "none"); }
+  catch (e) {
+    if (!quiet) toast(/404|not found/i.test(e.message) ? "Sunrise rollover is not in this version yet." : "Sunrise rollover: " + e.message, true);
+  }
+}
+setInterval(() => { if (viewOpen("rollover")) loadRollover(true); }, 5000);
+["roMain", "roVert", "roMinutes"].forEach(id => {
+  ["input", "change"].forEach(ev => $(id).addEventListener(ev, () => { $("roDirty").style.display = ""; }));
+});
+$("btnRoSave").addEventListener("click", async () => {
+  const minutes = parseInt($("roMinutes").value, 10);
+  if (!(minutes >= 0 && minutes <= 120)) { toast("Minutes before sunrise must be between 0 and 120.", true); return; }
+  if ($("roMain").checked && !(ro && ro.settings.main_enabled) &&
+      !confirm("Roll the main broadcast over every day before sunrise?\n\nEach day the current broadcast ends and a new one starts, with a new video link. The current uptime run ends at the first rollover.")) return;
+  const body = { main_enabled: $("roMain").checked, vertical_enabled: $("roVert").checked, minutes_before: minutes };
+  try {
+    const r = await api("/api/rollover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    ro = r; $("roDirty").style.display = "none"; renderRollover(true); toast(r.message);
+  } catch (e) { toast("Not saved: " + e.message, true); }
+});
+async function roNow(stream, question) {
+  if (!confirm(question)) return;
+  try {
+    const r = await api("/api/rollover/now", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stream }) });
+    ro = r; renderRollover(false); toast(r.message);
+  } catch (e) { toast("Not started: " + e.message, true); }
+}
+$("btnRoNowMain").addEventListener("click", () => roNow("main",
+  "Roll the MAIN 16:9 broadcast over now?\n\nThis ends the current broadcast and its uptime run. A new broadcast with a new video link takes its place. The picture keeps running."));
+$("btnRoNowVert").addEventListener("click", () => roNow("vertical",
+  "Roll the vertical 9:16 broadcast over now?\n\nA new broadcast with a new video link takes its place."));
 
 // ---------- public snapshot (System > Snapshot link) ----------
 let ps = null, psShown = 0;

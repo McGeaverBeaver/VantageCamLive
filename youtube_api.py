@@ -142,7 +142,8 @@ class YouTubeClient:
             req.add_header("Content-Type", "application/json")
         try:
             with urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode())
+                raw = resp.read().decode()
+                return json.loads(raw) if raw.strip() else {}   # DELETE answers with no body
         except HTTPError as e:
             kind, msg = self._classify(e.code, e.read().decode(errors="replace"))
             self._fail(kind, msg)
@@ -331,6 +332,60 @@ class YouTubeClient:
         params = urlencode({"id": broadcast_id, "streamId": stream_id, "part": "id,status,snippet,contentDetails"})
         result = self._request(f"{API_BASE}/liveBroadcasts/bind?{params}", data=b"", method="POST", timeout=20)
         return self._broadcast_record(result, "upcoming")
+
+    def delete_broadcast(self, broadcast_id):
+        """liveBroadcasts.delete (1 quota unit): remove a broadcast that never
+        went on air. Not for a live or finished one - that deletes the video."""
+        self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'id': broadcast_id})}",
+                      method="DELETE", timeout=20)
+
+    # What videos.update resets to its default when a part is sent without it
+    _VIDEO_SNIPPET_KEYS = ("categoryId", "tags", "defaultLanguage", "defaultAudioLanguage")
+    _VIDEO_STATUS_KEYS = ("embeddable", "license", "publicStatsViewable",
+                          "selfDeclaredMadeForKids", "containsSyntheticMedia")
+
+    def copy_video_details(self, from_id, to_id):
+        """Give one broadcast's video the category, tags, language and the
+        embedding / made-for-kids / licence choices of another (videos.list 1
+        unit, videos.update 50 units, and only when something differs).
+        Title, description and visibility of the target are kept.
+        Returns the names of what was copied."""
+        params = urlencode({"part": "snippet,status", "id": f"{from_id},{to_id}"})
+        items = {v.get("id"): v for v in (self._request(f"{API_BASE}/videos?{params}").get("items") or [])}
+        src, dst = items.get(from_id), items.get(to_id)
+        if not src or not dst:
+            return []
+        s_sn, d_sn = src.get("snippet", {}) or {}, dst.get("snippet", {}) or {}
+        s_st, d_st = src.get("status", {}) or {}, dst.get("status", {}) or {}
+        copied = [k for k in self._VIDEO_SNIPPET_KEYS if k in s_sn and s_sn.get(k) != d_sn.get(k)]
+        status_diff = [k for k in self._VIDEO_STATUS_KEYS if k in s_st and s_st.get(k) != d_st.get(k)]
+        body, parts = {"id": to_id}, []
+        if copied:
+            snippet = {"title": d_sn.get("title", ""), "description": d_sn.get("description", ""),
+                       "categoryId": d_sn.get("categoryId")}
+            for k in self._VIDEO_SNIPPET_KEYS:
+                value = s_sn.get(k, d_sn.get(k))
+                if value is not None:
+                    snippet[k] = value
+            body["snippet"] = snippet
+            parts.append("snippet")
+        if status_diff:
+            status = {"privacyStatus": d_st.get("privacyStatus")}
+            for k in self._VIDEO_STATUS_KEYS:
+                value = s_st.get(k, d_st.get(k))
+                if value is not None:
+                    status[k] = value
+            body["status"] = status
+            parts.append("status")
+        if not parts:
+            return []
+        self._request(f"{API_BASE}/videos?{urlencode({'part': ','.join(parts)})}",
+                      data=json.dumps(body).encode(), method="PUT", timeout=20)
+        names = {"categoryId": "category", "defaultLanguage": "language",
+                 "defaultAudioLanguage": "audio language", "selfDeclaredMadeForKids": "made-for-kids choice",
+                 "publicStatsViewable": "public stats choice", "containsSyntheticMedia": "altered-content choice",
+                 "embeddable": "embedding", "license": "licence"}
+        return [names.get(k, k) for k in copied + status_diff]
 
     def set_thumbnail(self, video_id, image_bytes, content_type="image/jpeg"):
         """thumbnails.set (50 quota units). Best effort - channels without

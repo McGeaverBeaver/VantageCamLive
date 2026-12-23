@@ -65,6 +65,7 @@ import lake_facts
 import chat_game
 import vertical_stream
 import alert_titles
+import broadcast_rollover
 import public_snapshot
 
 # ==============================================================================
@@ -1439,6 +1440,14 @@ def vertical_view():
     return v
 
 
+def rollover_view():
+    """Sunrise broadcast rollover: settings, the next sunrise and rollover
+    time, and what happened last, per stream."""
+    v = broadcast_rollover.view()
+    v["youtube_configured"] = youtube_api.client().configured
+    return v
+
+
 def alert_titles_view():
     """Weather-alert titles: settings, what is in force, and the titles the
     broadcasts have now (to fill in the normal title with one click)."""
@@ -1901,6 +1910,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json(vertical_view())
         elif path == "/api/titles":
             self.send_json(alert_titles_view())
+        elif path == "/api/rollover":
+            self.send_json(rollover_view())
         elif path == "/api/snapshot":
             self.send_json(public_snapshot.view())
         elif path == "/api/snapshot/image":
@@ -2226,6 +2237,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._handle_vertical_save(query)
         elif path == "/api/titles":
             self._handle_titles_save()
+        elif path == "/api/rollover":
+            self._handle_rollover_save()
+        elif path == "/api/rollover/now":
+            self._handle_rollover_now()
         elif path == "/api/snapshot":
             self._handle_snapshot_save()
         elif path == "/api/layout/reset":
@@ -2358,6 +2373,57 @@ class AdminHandler(BaseHTTPRequestHandler):
         if saved["enabled"] and not saved["default_title"]:
             message = "Saved. With no normal title filled in, the title each broadcast had before the alert is put back."
         self.send_json({"ok": True, "message": message, **alert_titles_view()})
+
+    def _handle_rollover_save(self):
+        """Sunrise rollover settings. Nothing restarts: broadcast_rollover.py
+        reads them on its next pass (within half a minute)."""
+        body = self._read_body(limit=4096)
+        try:
+            raw = json.loads(body or b"{}")
+        except ValueError:
+            raw = None
+        if not isinstance(raw, dict):
+            self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+            return
+        before = broadcast_rollover.load_settings()
+        try:
+            saved = broadcast_rollover.save_settings({**before, **raw})
+        except OSError as e:
+            self.send_json({"ok": False, "message": f"could not save: {e.strerror}"}, 500)
+            return
+        for stream in broadcast_rollover.STREAMS:
+            key = f"{stream}_enabled"
+            if saved[key] != before[key]:
+                events.record("rollover", f"{broadcast_rollover.LABELS[stream]} sunrise rollover switched "
+                              + ("on" if saved[key] else "off"), "info")
+        log(f"Sunrise rollover settings saved (main={saved['main_enabled']}, vertical={saved['vertical_enabled']}, "
+            f"{saved['minutes_before']} min before sunrise)")
+        self.send_json({"ok": True, "message": "Saved.", **rollover_view()})
+
+    def _handle_rollover_now(self):
+        """The "Roll over now" button: leaves a request the rollover loop
+        picks up within half a minute. Works with the switches off."""
+        body = self._read_body(limit=1024)
+        try:
+            raw = json.loads(body or b"{}")
+        except ValueError:
+            raw = None
+        stream = raw.get("stream") if isinstance(raw, dict) else None
+        if stream not in broadcast_rollover.STREAMS:
+            self.send_json({"ok": False, "message": "stream must be main or vertical"}, 400)
+            return
+        if not youtube_api.client().configured:
+            self.send_json({"ok": False, "message": "The YouTube sign-in is not set up."}, 400)
+            return
+        try:
+            broadcast_rollover.request_now(stream)
+        except OSError as e:
+            self.send_json({"ok": False, "message": f"could not save: {e.strerror}"}, 500)
+            return
+        label = broadcast_rollover.LABELS[stream]
+        events.record("rollover", f"{label} broadcast rollover asked for by hand", "warn")
+        log(f"Broadcast rollover requested by hand ({stream})")
+        self.send_json({"ok": True, "message": f"{label}: rollover starts within half a minute.", **rollover_view()})
 
     def _handle_snapshot_save(self):
         """Public snapshot settings. public_snapshot.py (its own program and

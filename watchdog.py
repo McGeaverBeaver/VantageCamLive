@@ -306,6 +306,16 @@ def encoder_locally_healthy():
     return check_ffmpeg_progress() is not False
 
 
+def rollover_in_progress():
+    """True while broadcast_rollover.py is moving the stream to a new
+    broadcast (it writes a hold file that expires by itself)."""
+    try:
+        import broadcast_rollover
+        return broadcast_rollover.hold_active()
+    except Exception:
+        return False
+
+
 def is_fallback_mode():
     """
     Check if VantageCam is currently in fallback mode (showing "We'll Be Right Back").
@@ -1775,6 +1785,15 @@ def run_watchdog():
 
             # A broadcast is "unhealthy" for visibility purposes when the BRB
             # screen is up, or YouTube says offline.
+            if status == 'offline' and rollover_in_progress():
+                # A broadcast rollover is handing the stream over to a fresh
+                # broadcast: a recovery now would fight it. The hold ends by
+                # itself, so a rollover that went wrong is still rescued.
+                logger.info("Broadcast rollover in progress - not treating this check as an outage")
+                state.save()
+                interruptible_sleep(CHECK_INTERVAL)
+                continue
+
             visibility.update(in_outage=(is_fallback_mode() or status == 'offline'))
 
             if status == 'live':
