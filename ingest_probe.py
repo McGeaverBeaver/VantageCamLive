@@ -103,6 +103,7 @@ def probe(url, timeout=4.0, max_addresses=3):
 
     try:
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         with ctx.wrap_socket(sock, server_hostname=host) as tls:
             result["tls"] = True
             result["tls_version"] = tls.version()
@@ -124,6 +125,7 @@ def probe(url, timeout=4.0, max_addresses=3):
     try:
         raw = socket.create_connection((host, port), timeout=timeout)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         with ctx.wrap_socket(raw, server_hostname=host) as tls:

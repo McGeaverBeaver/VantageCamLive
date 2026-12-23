@@ -134,7 +134,7 @@ func (s *Server) trySetupCode(w http.ResponseWriter, r *http.Request) bool {
 	}
 	s.lockout.ok(ip)
 	http.SetCookie(w, &http.Cookie{Name: setupCookie, Value: want, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: 24 * 3600})
+		Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode, MaxAge: 24 * 3600})
 	// Drop the code from the address bar (and the browser history).
 	w.Header().Set("Location", "/setup")
 	sendBytes(w, nil, "text/plain", 302, "")
