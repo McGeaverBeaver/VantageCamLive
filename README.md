@@ -67,6 +67,7 @@ Features marked *optional* are switched off until you turn them on.
   title names it, then returns to normal when the alert ends.
 - **Sunrise rollover** *(optional)*. A fresh YouTube broadcast each morning, so every day is
   its own video. The new broadcast is live before the old one ends, so the stream never drops.
+  It can also start a fresh broadcast when a new weather alert begins.
 - **Chat game and `!links`** *(optional)*. Viewers answer the trivia quizzes in the YouTube
   chat, with a leaderboard on screen. Typing `!links` gets your line of links as a reply.
 - **Send it elsewhere too** *(optional)*. The same stream can go to Facebook, Twitch or any
@@ -147,9 +148,8 @@ Full details, every setting and troubleshooting: **[Docker and Unraid guide](doc
 An installer with a setup wizard that finds your camera and tests the PC's graphics card.
 The stream then starts with Windows. See the **[Windows user guide](docs/windows.md)**.
 
-There is no public download yet. Until a release carries the installer, test builds are on
-the [Windows installer builds](https://github.com/McGeaverBeaver/VantageCamLive/actions/workflows/windows-build.yml)
-page, which needs a free GitHub account.
+Download `VantageCamLive-Setup-….exe` from the newest release on the
+[Releases page](https://github.com/McGeaverBeaver/VantageCamLive/releases), under **Assets**.
 
 ### Raspberry Pi and Linux
 

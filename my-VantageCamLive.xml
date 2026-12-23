@@ -28,12 +28,7 @@
     &#xD;
     - Home Assistant: presence rules (who is home decides what is on air), events and health sensors&#xD;
     &#xD;
-    SECRETS: camera credentials, stream keys, tokens and passwords are NOT template fields. Enter them in the WebUI (Settings, Secrets) or in /config/secrets.json (chmod 600) or Docker secrets - see the README. Values left in old template fields are migrated on start; remove them afterwards.&#xD;
-    &#xD;
-    v2.16.0: Credentials never appear in process listings, logs, the API or the WebUI. After upgrading, rotate the YouTube stream key and the camera password - older versions exposed them in the process list.&#xD;
-    v2.14.1: Presence rules built in the WebUI now save reliably.&#xD;
-    v2.14.0: Home Assistant connector with presence rules, events into HA, MQTT health sensors.&#xD;
-    v2.12.0: Scene library with seamless on-air switching (no encoder restart, so YouTube never sees a disconnect), Program/Preview monitors, and MQTT + Home Assistant autodiscovery.</Overview>
+    SECRETS: camera credentials, stream keys, tokens and passwords are NOT template fields. Enter them in the WebUI (Settings, Secrets) or in /config/secrets.json (chmod 600) or Docker secrets - see the README. Values left in old template fields are migrated on start; remove them afterwards.&#xD;</Overview>
   <Category>MediaApp:Video MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:9999]/</WebUI>
   <TemplateURL/>

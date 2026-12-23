@@ -51,7 +51,7 @@ Pass options after `bash -s --` when piping, for example
 | `--tarball FILE` | install a local `vantagecam-linux-*.tar.gz` |
 | `--no-deps` | do not install packages |
 
-Until a tagged release carries Linux builds, the installer uses the `dev`
+The installer uses the latest release. With `--dev` it uses the `dev`
 pre-release, which CI refreshes from every push to main.
 
 ## Day to day

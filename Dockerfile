@@ -4,7 +4,7 @@ FROM alpine:3.24
 ARG INCLUDE_INTEL=true
 ARG ARCH=amd64
 ARG MTX_VERSION=v1.22.1
-ARG VERSION=2.16.0
+ARG VERSION=3.0.0
 
 # Image metadata
 LABEL maintainer="Cook's Bay Labs <https://cooksbaylabs.dev>"
