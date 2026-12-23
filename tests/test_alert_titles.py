@@ -166,6 +166,22 @@ class AlertTitlesTest(unittest.TestCase):
         self.assertEqual(self.step(self.ok(wind, squall), minutes=9), 1)
         self.assertEqual(self.yt.titles["main"], SQUALL)
 
+    def test_spacing_and_retry_survive_a_reload(self):
+        """The loop reloads its state file on every check."""
+        squall, wind = alert("Snow Squall Warning"), alert("Wind Warning", color="yellow")
+        self.now += 0.5                                                   # real clocks are not whole seconds
+        self.step(self.ok(wind))
+        self.A.save_state(self.state)
+        self.state = self.A.load_state()
+        self.assertEqual(self.state["last_write"], int(self.now))
+        self.assertEqual(self.step(self.ok(wind, squall), minutes=2), 0)  # still inside the 10 minutes
+        self.yt.fail = True
+        self.step(self.ok(wind, squall), minutes=10)
+        self.A.save_state(self.state)
+        self.state = self.A.load_state()
+        self.assertGreater(self.state["retry_after"], self.now)
+        self.assertEqual(self.step(self.ok(wind, squall), minutes=1), 0)
+
     def test_restart_during_an_alert_changes_nothing(self):
         self.step(self.ok(alert("Snow Squall Warning")))
         self.A.save_state(self.state)

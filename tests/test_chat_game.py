@@ -334,5 +334,167 @@ class ChatGameTest(unittest.TestCase):
             self.assertEqual(self.G.render_leaderboard(rows, w, h, self.settings).size, (w, h))
 
 
+LINKS = ("Live Ice Reports: https://blueice.report | Lake Conditions: https://lakeready.app | "
+         "Access & Parking: https://boatrampsmap.com")
+
+
+class RoomYT(FakeYT):
+    """Several chats; remembers where each line was sent."""
+
+    def __init__(self, rooms):
+        super().__init__([])
+        self.rooms, self.sent_to, self.reads = rooms, [], []
+
+    def list_chat_messages(self, chat_id, page_token=None, max_results=2000):
+        self.reads.append(chat_id)
+        return {"items": self.rooms.get(chat_id, []), "nextPageToken": "t-" + chat_id}
+
+    def send_chat_message(self, chat_id, text):
+        self.sent_to.append(chat_id)
+        self.sent.append(text)
+
+
+class FakeYTModule:
+    """Stands in for youtube_api: a snapshot with one or two live chats."""
+
+    def __init__(self, yt, rooms=("wide",), viewers=3):
+        self.yt = yt
+        self.snap = {"configured": True, "available": True,
+                     "broadcast": {"id": "v-" + rooms[0], "state": "active", "live_chat_id": rooms[0],
+                                   "viewers": viewers},
+                     "live_broadcasts": [{"id": "v-" + r, "live_chat_id": r, "viewers": viewers} for r in rooms]}
+
+    def snapshot(self, max_age=None):
+        return self.snap
+
+    def client(self):
+        return self.yt
+
+
+class LinksCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.env_backup = dict(os.environ)
+        os.environ["VANTAGECAM_CONFIG_DIR"] = self.dir
+        import lake_facts
+        import chat_game
+        self.L = importlib.reload(lake_facts)
+        self.G = importlib.reload(chat_game)
+        self.settings = self.L.sanitize_settings({"chat_enabled": True, "links_enabled": True, "links_text": LINKS})
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+        shutil.rmtree(self.dir)
+
+    def test_settings(self):
+        s = self.settings
+        self.assertEqual((s["links_command"], s["links_cooldown"], s["links_daily_max"]), ("!links", 60, 40))
+        self.assertEqual((s["links_poll_seconds"], s["links_auto_minutes"]), (0, 0))
+        self.assertEqual(s["links_text"], LINKS)
+        self.assertLessEqual(len(LINKS), self.G.MAX_CHAT_LEN)
+        s = self.L.sanitize_settings({"links_command": "Info now", "links_cooldown": 5, "links_poll_seconds": 10,
+                                      "links_auto_minutes": 3, "links_text": "a\n b" + "x" * 300})
+        self.assertEqual((s["links_command"], s["links_cooldown"], s["links_poll_seconds"], s["links_auto_minutes"]),
+                         ("!links", 30, 60, 15))
+        self.assertEqual(len(s["links_text"]), 200)
+        self.assertFalse(self.L.sanitize_settings({})["links_enabled"])
+        self.assertEqual(self.L.sanitize_settings({"links_command": "!Sites extra"})["links_command"], "!sites")
+
+    def test_what_counts_as_the_command(self):
+        for text, want in (("!links", True), ("  !LINKS  ", True), ("!links please", True), ("!linksss", False),
+                           ("see !links", False), ("links", False), ("", False), (None, False)):
+            self.assertEqual(self.G.is_command(text, "!links"), want, text)
+
+    def test_answers_once_then_cooldown_per_room(self):
+        yt = RoomYT({})
+        ask = [msg("u1", "Ann", "!links", T0 - 20)]
+        self.assertEqual(self.G.answer_links(ask, "wide", self.settings, yt, T0), "posted")
+        self.assertEqual((yt.sent, yt.sent_to), ([LINKS], ["wide"]))
+        self.assertEqual(self.G.quota_used(now=T0), self.G.COST_INSERT)
+        self.assertEqual(self.G.answer_links([msg("u2", "Bob", "!links", T0 + 10)], "wide", self.settings, yt, T0 + 30),
+                         "cooldown")
+        # the other chat has its own cooldown
+        self.assertEqual(self.G.answer_links([msg("u3", "Cy", "!links", T0 + 10)], "tall", self.settings, yt, T0 + 30),
+                         "posted")
+        self.assertEqual(self.G.answer_links([msg("u2", "Bob", "!links", T0 + 70)], "wide", self.settings, yt, T0 + 75),
+                         "posted")
+        self.assertEqual(yt.sent_to, ["wide", "tall", "wide"])
+        self.assertEqual(self.G.links_view(self.settings, now=T0 + 75)["posted_today"], 3)
+
+    def test_ignores_chatter_old_requests_and_non_messages(self):
+        yt = RoomYT({})
+        old = [msg("u1", "Ann", "!links", T0 - 900), msg("u2", "Bob", "nice links today", T0 - 5),
+               {"snippet": {"type": "superChatEvent", "displayMessage": "!links",
+                            "publishedAt": "2027-01-15T08:00:00Z"}, "authorDetails": {"channelId": "u9"}}]
+        self.assertEqual(self.G.answer_links(old, "wide", self.settings, yt, T0), "")
+        off = dict(self.settings, links_enabled=False)
+        self.assertEqual(self.G.answer_links([msg("u1", "Ann", "!links", T0)], "wide", off, yt, T0), "")
+        empty = dict(self.settings, links_text="")
+        self.assertEqual(self.G.answer_links([msg("u1", "Ann", "!links", T0)], "wide", empty, yt, T0), "")
+        self.assertEqual(yt.sent, [])
+
+    def test_daily_cap_and_quota_budget(self):
+        yt = RoomYT({})
+        settings = dict(self.settings, links_daily_max=2)
+        for i in range(2):
+            self.assertEqual(self.G.post_links("wide", settings, yt, T0 + i * 100), "posted")
+        self.assertEqual(self.G.post_links("wide", settings, yt, T0 + 300), "daily limit reached")
+        self.assertEqual(self.G.post_links("wide", settings, yt, T0 + 300 + 86400 * 2), "posted")   # a new day
+        poor = dict(self.settings, chat_quota_daily=10)
+        self.assertEqual(self.G.post_links("tall", poor, yt, T0), "quota budget used up")
+        self.assertEqual(len(yt.sent), 3)
+
+    def test_quiz_read_answers_the_command_at_no_extra_read(self):
+        yt = RoomYT({"wide": [dict(msg("u1", "Ann", "A", T0 + 5), id="m1"),
+                              dict(msg("u2", "Bob", "!links", T0 + 20), id="m2")]})
+        r = self.G.play_round(QUIZ, "wide", T0, T0 + 40, self.settings, yt=yt, now=T0 + 40)
+        self.assertEqual((r["answers"], r["posted"]), (1, True))
+        self.assertEqual(yt.reads, ["wide"])                              # one read did both
+        self.assertEqual(yt.sent[0], LINKS)
+        self.assertEqual(len(yt.sent), 2)
+        self.assertEqual(self.G.quota_used(now=T0 + 40), 5 + 2 * self.G.COST_INSERT)
+
+    def test_a_failing_links_reply_never_breaks_the_quiz(self):
+        class Broken(RoomYT):
+            def send_chat_message(self, chat_id, text):
+                if text == LINKS:
+                    raise RuntimeError("chat disabled")
+                super().send_chat_message(chat_id, text)
+        yt = Broken({"wide": [dict(msg("u1", "Ann", "A", T0 + 5), id="m1"),
+                              dict(msg("u2", "Bob", "!links", T0 + 20), id="m2")]})
+        r = self.G.play_round(QUIZ, "wide", T0, T0 + 40, self.settings, yt=yt, now=T0 + 40)
+        self.assertEqual((r["answers"], r["posted"], r["error"]), (1, True, ""))
+        self.assertIn("chat disabled", self.G.links_view(self.settings)["error"])
+
+    def test_tick_costs_nothing_unless_switched_on(self):
+        yt = RoomYT({"wide": [msg("u1", "Ann", "!links", T0)]})
+        mod = FakeYTModule(yt)
+        self.assertEqual(self.G.commands_tick(self.settings, T0 + 5, yt, mod), [])
+        self.assertEqual((yt.reads, yt.sent), ([], []))
+
+    def test_extra_reads_between_quizzes_keep_quiz_answers(self):
+        yt = RoomYT({"wide": [dict(msg("u1", "Ann", "A", T0 + 5), id="m1"),
+                              dict(msg("u2", "Bob", "!links", T0 + 8), id="m2")]})
+        mod = FakeYTModule(yt)
+        settings = dict(self.settings, links_poll_seconds=60)
+        self.assertEqual(self.G.commands_tick(settings, T0 + 10, yt, mod), ["posted"])
+        self.assertEqual(self.G.commands_tick(settings, T0 + 20, yt, mod), [])          # not due yet
+        self.assertEqual(yt.reads, ["wide"])
+        yt.rooms["wide"] = []                                                           # already consumed
+        r = self.G.play_round(QUIZ, "wide", T0, T0 + 40, settings, yt=yt, now=T0 + 40)
+        self.assertEqual(r["answers"], 1)                                               # Ann's A still counts
+        self.assertEqual(yt.sent.count(LINKS), 1)
+
+    def test_timed_post_respects_its_interval_and_empty_rooms(self):
+        yt = RoomYT({})
+        settings = dict(self.settings, links_auto_minutes=30)
+        self.assertEqual(self.G.commands_tick(settings, T0, yt, FakeYTModule(yt, viewers=0)), [])
+        self.assertEqual(self.G.commands_tick(settings, T0 + 100, yt, FakeYTModule(yt)), ["posted"])
+        self.assertEqual(self.G.commands_tick(settings, T0 + 900, yt, FakeYTModule(yt)), ["cooldown"])
+        self.assertEqual(self.G.commands_tick(settings, T0 + 100 + 1800, yt, FakeYTModule(yt)), ["posted"])
+        self.assertEqual((len(yt.sent), yt.reads), (2, []))                             # no chat reads for this
+
+
 if __name__ == "__main__":
     unittest.main()

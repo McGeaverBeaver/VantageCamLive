@@ -1118,6 +1118,27 @@
     </div>
 
     <div class="panel">
+      <div class="panel-head"><h2>Links in chat</h2><span class="spacer"></span><span class="pill" id="lfLinksPill">&hellip;</span></div>
+      <div class="panel-body">
+        <div class="sched-master">
+          <label class="sw"><input type="checkbox" id="lfLinksEnabled"><i></i></label>
+          <div><div style="font-weight:700">Answer <span id="lfLinksCmdEcho">!links</span> in the YouTube chat with a line of links</div>
+            <div class="muted">A viewer types the word and the stream answers once with your line. It is noticed each time a quiz is read from the chat, so the answer usually arrives within a minute or two.</div></div>
+        </div>
+        <div class="lf-form">
+          <label style="grid-column:1/-1">The line to post <span class="muted">(one line, up to 200 characters)</span>
+            <input type="text" id="lfLinksText" maxlength="200" placeholder="Weather: https://example.com | Webcam map: https://example.org"></label>
+          <label>The word viewers type <span class="muted">(starts with !)</span><input type="text" id="lfLinksCmd" maxlength="20"></label>
+          <label>Wait between two answers <span class="muted">(seconds, 30 to 600, for each chat)</span><input type="number" id="lfLinksCooldown" min="30" max="600"></label>
+          <label>Most answers in a day<input type="number" id="lfLinksMax" min="1" max="200"></label>
+          <label>Also look at the chat every <span class="muted">(seconds, 0 = only with quizzes; each look costs 5 units for each chat, so 300 is about 1,400 a day)</span><input type="number" id="lfLinksPoll" min="0" max="3600" step="30"></label>
+          <label>Also post the line by itself every <span class="muted">(minutes, 0 = never; skipped while nobody is watching)</span><input type="number" id="lfLinksAuto" min="0" max="1440" step="15"></label>
+        </div>
+        <p class="muted" id="lfLinksNote" style="margin:10px 0 0"></p>
+      </div>
+    </div>
+
+    <div class="panel">
       <div class="panel-head"><h2>Timing &amp; look</h2></div>
       <div class="panel-body">
         <div class="lf-form">
@@ -2106,6 +2127,9 @@ const LF_FIELDS = {   // input id -> [settings key, kind]
   lfChatEnabled: ["chat_enabled", "bool"], lfChatReplies: ["chat_replies", "bool"], lfChatJabs: ["chat_jabs", "bool"],
   lfChatDelay: ["chat_delay_seconds", "num"], lfChatDelayAuto: ["chat_delay_auto", "bool"], lfChatQuota: ["chat_quota_daily", "num"],
   lfChatAllRooms: ["chat_all_broadcasts", "bool"], lfChatExtra: ["chat_extra_video_id", "str"],
+  lfLinksEnabled: ["links_enabled", "bool"], lfLinksText: ["links_text", "str"], lfLinksCmd: ["links_command", "str"],
+  lfLinksCooldown: ["links_cooldown", "num"], lfLinksMax: ["links_daily_max", "num"],
+  lfLinksPoll: ["links_poll_seconds", "num"], lfLinksAuto: ["links_auto_minutes", "num"],
   lfBoardTitle: ["leaderboard_title", "str"], lfBoardEvery: ["leaderboard_every", "num"], lfBoardSize: ["leaderboard_size", "num"],
   lfTotal: ["total_limit_usd", "num"], lfSearchPrice: ["search_price", "num"], lfFreeSearch: ["free_searches", "bool"],
 };
@@ -2131,7 +2155,7 @@ function renderFacts(fillForm) {
       `<label><input type="checkbox" data-cat="${esc(k)}" ${s.categories.includes(k) ? "checked" : ""}> ${esc(l)}</label>`).join("");
     for (const [id, [key, kind]] of Object.entries(LF_FIELDS)) {
       const el = $(id);
-      if (kind === "bool") el.checked = !!s[key]; else el.value = s[key];
+      if (kind === "bool") el.checked = !!s[key]; else el.value = s[key] == null ? "" : s[key];
     }
     lfSyncLabels();
   }
@@ -2189,6 +2213,21 @@ function renderFacts(fillForm) {
   if (s.chat_enabled && !c.connected && c.reason) cn.push(`<span style="color:var(--orange)">Not playing right now: ${esc(c.reason)}.</span>`);
   if (st.chat_note && c.connected) cn.push(`<span style="color:var(--orange)">Last quiz skipped the chat: ${esc(st.chat_note)}.</span>`);
   cn.push(`YouTube allowance used by the game today: <b>${fmtN(c.quota_used)}</b> of ${fmtN(c.quota_budget)} units. Reading the chat costs 5 units per quiz and posting a result costs 50, for each chat. Nothing is used while nobody is watching or nobody answers.`);
+  const lk = c.links;
+  if (lk && $("lfLinksPill")) {
+    const on = s.links_enabled && s.links_text;
+    $("lfLinksPill").textContent = !s.links_enabled ? "Off" : !s.links_text ? "No line yet" : "On";
+    $("lfLinksPill").className = on ? "pill live" : s.links_enabled ? "pill warn" : "pill";
+    $("lfLinksCmdEcho").textContent = s.links_command || "!links";
+    const ln = [`Posted ${fmtN(lk.posted_today)} of ${fmtN(lk.daily_max)} times today` + (lk.last_posted ? `, last ${esc(fmtAgo(lk.last_posted))}` : "") +
+                `. Each answer is counted as 50 units of the game's daily YouTube allowance above.`];
+    if (on && !s.chat_enabled && !s.links_poll_seconds && !s.links_auto_minutes)
+      ln.unshift(`<span style="color:var(--orange)">Nothing reads the chat right now: switch the chat game on, or fill in one of the two &ldquo;Also&rdquo; boxes.</span>`);
+    if (lk.error) ln.push(`<span style="color:var(--orange)">Last problem: ${esc(lk.error)}</span>`);
+    $("lfLinksNote").innerHTML = ln.join("<br>");
+  } else if ($("lfLinksNote") && !lk) {
+    $("lfLinksPill").textContent = "Not in this version"; $("lfLinksNote").textContent = "This version cannot answer chat commands yet.";
+  }
   const lr = c.last_round;
   if (lr) cn.push(`Last round (${new Date(lr.at * 1000).toLocaleTimeString()}): ${lr.answers} answers, ${lr.correct} correct` +
     (lr.posted ? ` &mdash; posted: <i>${esc(lr.message)}</i>` : "") + (lr.error ? ` <span style="color:var(--orange)">${esc(lr.error)}</span>` : "") +

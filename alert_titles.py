@@ -142,8 +142,13 @@ def load_state():
     st = new_state()
     if isinstance(raw, dict):
         for k, v in st.items():
-            if isinstance(raw.get(k), type(v)):
-                st[k] = raw[k]
+            got = raw.get(k)
+            if isinstance(v, int) and not isinstance(v, bool):
+                # times are saved as whole seconds, but accept any number
+                if isinstance(got, (int, float)) and not isinstance(got, bool):
+                    st[k] = int(got)
+            elif isinstance(got, type(v)):
+                st[k] = got
     st["titles"] = {str(b): e for b, e in st["titles"].items()
                     if isinstance(e, dict) and e.get("set")}
     st["hands_off"] = [str(b) for b in st["hands_off"]]

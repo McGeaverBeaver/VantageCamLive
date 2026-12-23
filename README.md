@@ -87,6 +87,7 @@ Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *
 - **Smart Alert System** — Full Environment Canada + NWS alert hierarchy
 - **Flashing Warnings** — Extreme weather alerts flash red to grab attention
 - **Self-Healing Assets** — Weather icons auto-download/repair on boot
+- **Alert titles** *(optional)* — while a weather alert is in force the YouTube broadcast title names it ("🔴 LIVE: Snow Squall Warning! 🌨️ …") and goes back to normal when it ends. YouTube is contacted only when the alert changes (2 quota units), a failed alert check never counts as "all clear", and a title you edit by hand is left alone (YouTube → Alert titles)
 
 ### Lake Facts & Trivia
 - **Facts, legends and quizzes about your lake** — written by Google Gemini with Google Search, each one fact-checked by a second search before it is kept
@@ -94,6 +95,7 @@ Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *
 - **Spend caps** — daily and lifetime dollar limits, with tokens, searches and cost shown in the WebUI
 - **Move and resize it** like any other overlay; the card is redrawn at the box's exact size
 - **Chat game** *(optional)* — viewers answer quizzes in the YouTube chat with A/B/C/D; the result, streak shout-outs and the odd friendly jab are posted back, and a leaderboard card joins the rotation. Frugal with YouTube quota (one chat read per quiz, one post only when someone answered, its own daily unit budget)
+- **`!links` in chat** *(optional)* — a viewer types `!links` and the stream answers with your one line of links, with a cooldown for each chat and a daily cap. It is noticed on the chat read each quiz already makes, so listening costs no extra quota; an extra timed read and a timed post are there if you want them (Lake Facts → Links in chat)
 
 ### Streaming
 - **Direct-to-YouTube Mode** — Single FFmpeg pipeline saves CPU/RAM when no local preview needed
@@ -102,6 +104,7 @@ Details, options and upgrades: [docs/linux-install.md](docs/linux-install.md). *
 - **Music Streaming** — Play background music from MP3 playlist instead of camera audio
 - **Simulcast** — Push the same encode to Facebook/Twitch/anything RTMP alongside YouTube
 - **Vertical 9:16 stream** — A second YouTube broadcast for phones, cut from the centre of the same picture (overlays included), with its own stream key
+- **Snapshot link** *(optional)* — a still picture of the camera at `http://<host>:9997/snapshot.jpg`, refreshed every few minutes, with no login, for webcam maps such as Windy. It runs on its own port that can only hand out that picture, so the Admin WebUI port stays private (System → Snapshot link)
 
 ### Home Assistant *(v2.14+)*
 - **Presence rules** — who is home (from HA) decides what goes on air, evaluated inside VantageCam
@@ -752,6 +755,14 @@ bottom-right, identical scaling) and serves it as MJPEG to your browser.
 | `/api/ha` | GET | Home Assistant link status, people/gate entities, presence rules with live state |
 | `/api/ha/rules` | POST | Save presence rules (`{enabled, rules}`) — applied immediately |
 | `/api/ha/test` | POST | Check the HA URL and token |
+| `/api/titles` | GET \| POST | Weather-alert titles: settings (`enabled`, `default_title`, `template`, `vertical_default_title`, `kinds`) and what is in force |
+| `/api/snapshot` | GET \| POST | Snapshot link: settings (`enabled`, `interval_minutes`, `label`) and status |
+| `/api/snapshot/image` | GET | The picture the snapshot link is serving |
+
+The snapshot link itself is **not** part of this API: it is a separate listener on port 9997
+(`PUBLIC_SNAPSHOT_PORT`) that answers `GET /snapshot.jpg` and nothing else, and only while it is
+switched on. To put it on the internet, publish that port (or a reverse-proxy path to it), never
+port 9999.
 
 ---
 

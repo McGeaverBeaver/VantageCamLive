@@ -158,6 +158,14 @@ DEFAULTS = {
     "chat_quota_daily": 3000,
     "chat_all_broadcasts": True,     # every live broadcast's chat (16:9 + vertical)
     "chat_extra_video_id": "",       # an extra broadcast by video id (optional)
+    # chat command that answers with one line of links (chat_game.py "!links")
+    "links_enabled": False,
+    "links_command": "!links",
+    "links_text": "",
+    "links_cooldown": 60,            # seconds between two replies in one chat
+    "links_daily_max": 40,           # replies a day, all chats together
+    "links_poll_seconds": 0,         # extra chat reads between quizzes (0 = none)
+    "links_auto_minutes": 0,         # post the line by itself this often (0 = never)
     "leaderboard_title": "",
     "leaderboard_every": 8,
     "leaderboard_seconds": 20,
@@ -303,6 +311,16 @@ def sanitize_settings(raw):
     s["chat_quota_daily"] = _num(raw.get("chat_quota_daily"), d["chat_quota_daily"], 0, 10000, int)
     s["chat_all_broadcasts"] = bool(raw.get("chat_all_broadcasts", d["chat_all_broadcasts"]))
     s["chat_extra_video_id"] = video_id(raw.get("chat_extra_video_id", ""))
+    s["links_enabled"] = bool(raw.get("links_enabled", d["links_enabled"]))
+    command = _clean_text(raw.get("links_command", d["links_command"]), 20).split(" ")[0].lower()
+    s["links_command"] = command if command.startswith("!") and len(command) > 1 else d["links_command"]
+    s["links_text"] = _clean_text(raw.get("links_text", ""), 200)
+    s["links_cooldown"] = _num(raw.get("links_cooldown"), d["links_cooldown"], 30, 600, int)
+    s["links_daily_max"] = _num(raw.get("links_daily_max"), d["links_daily_max"], 1, 200, int)
+    poll = _num(raw.get("links_poll_seconds"), d["links_poll_seconds"], 0, 3600, int)
+    s["links_poll_seconds"] = 0 if poll <= 0 else max(60, poll)
+    auto = _num(raw.get("links_auto_minutes"), d["links_auto_minutes"], 0, 1440, int)
+    s["links_auto_minutes"] = 0 if auto <= 0 else max(15, auto)
     s["leaderboard_title"] = _clean_text(raw.get("leaderboard_title", ""), 50)
     s["leaderboard_every"] = _num(raw.get("leaderboard_every"), d["leaderboard_every"], 0, 100, int)
     s["leaderboard_seconds"] = _num(raw.get("leaderboard_seconds"), d["leaderboard_seconds"], 5, 120, int)
@@ -1572,8 +1590,25 @@ class Daemon:
             log(f"leaderboard card failed: {e}")
             return False
 
+    def commands_loop(self):
+        """Chat commands (!links) on their own timer, so they work whatever
+        the cards are doing - also while the overlay itself is off."""
+        while True:
+            time.sleep(5)
+            try:
+                settings = load_settings()
+                if settings["links_enabled"]:
+                    import chat_game
+                    for outcome in chat_game.commands_tick(settings):
+                        if outcome == "posted":
+                            log("Chat: posted the links line")
+            except Exception as e:
+                log(f"chat commands: {e}")
+                time.sleep(60)
+
     def run(self):
         log("Overlay daemon started")
+        threading.Thread(target=self.commands_loop, daemon=True, name="chat-commands").start()
         try:
             init()
         except Exception as e:

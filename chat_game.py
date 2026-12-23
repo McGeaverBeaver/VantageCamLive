@@ -49,7 +49,10 @@ CHAT_FILE = os.path.join(L.CONFIG_DIR, "lake_facts_chat.json")
 CHAT_LOCK = os.path.join(L.CONFIG_DIR, "lake_facts_chat.lock")
 
 COST_LIST = 5       # liveChatMessages.list
-COST_INSERT = 50    # liveChatMessages.insert
+# liveChatMessages.insert. Google's quota table listed 20 in December 2026;
+# 50 (the older price) is kept so the budget can only be over-counted, never
+# under-counted, until a day's real usage has been compared on the Quotas page.
+COST_INSERT = 50
 MAX_CHAT_LEN = 200  # YouTube's limit for one chat message
 MAX_PLAYERS = 5000
 SNAPSHOT_MAX_AGE = 600   # chat id / viewer count may be this stale (saves quota)
@@ -587,6 +590,8 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
                     if isinstance(m, dict):
                         m.setdefault("_room", room)
                 _remember(msgs, closed_at)
+                # the same read answers "!links" - no extra quota for listening
+                _links_safely(msgs, room, settings, yt, now)
             except Exception as e:
                 # the main room failing is fatal for the round, an extra one not
                 if i == 0:
@@ -633,6 +638,150 @@ def _play_round(item, chat_id, shown_at, closed_at, settings, yt, now, rng):
             pass
     _update_state(lambda s: s.update(last_round=record))
     return record
+
+
+# ==============================================================================
+#  Chat command: !links
+# ==============================================================================
+#
+# A viewer types the command and the bot answers with one line of links.
+#
+# Listening costs quota: every look at a chat is 5 units, and YouTube's chat
+# stream (liveChatMessages.streamList) closes after about ten seconds and
+# costs the same again each time, so "always listening" would use several
+# times the 10,000 units a day. So:
+#   - the read the quiz already makes is checked for the command (free);
+#   - optionally the chat is also read every `links_poll_seconds`;
+#   - optionally the line is posted by itself every `links_auto_minutes`.
+# A reply is booked as COST_INSERT units; per chat room there is a cooldown,
+# and a daily cap.
+
+LINKS_RECENT = 300        # a request older than this is not answered any more
+_cmd = {"polled": 0.0, "auto": 0.0}
+
+
+def is_command(text, command):
+    text = " ".join(str(text or "").lower().split())
+    command = str(command or "").strip().lower()
+    return bool(command) and (text == command or text.startswith(command + " "))
+
+
+def links_requested(messages, command, since):
+    """Did somebody type the command (a normal chat message) since `since`?"""
+    for m in messages:
+        sn = (m or {}).get("snippet") or {}
+        if sn.get("type") not in (None, "textMessageEvent"):
+            continue
+        when = parse_time(sn.get("publishedAt"))
+        if when is None or when < since:
+            continue
+        text = sn.get("displayMessage") or (sn.get("textMessageDetails") or {}).get("messageText")
+        if is_command(text, command):
+            return True
+    return False
+
+
+def links_ready(settings):
+    return bool(settings.get("links_enabled") and settings.get("links_text") and settings.get("links_command"))
+
+
+def post_links(room, settings, yt, now=None, min_gap=None):
+    """Post the links line in one room unless the cooldown, the daily cap or
+    the quota budget says no. Returns 'posted' or why not."""
+    now = time.time() if now is None else now
+    state = load_state()
+    links = state.get("links") if isinstance(state.get("links"), dict) else {}
+    last = (links.get("last") or {}).get(room, 0)
+    gap = settings["links_cooldown"] if min_gap is None else max(min_gap, settings["links_cooldown"])
+    if now - last < gap:
+        return "cooldown"
+    day = pacific_day(now)
+    if (links.get("count") or {}).get(day, 0) >= settings["links_daily_max"]:
+        return "daily limit reached"
+    if quota_left(settings, state, now) < COST_INSERT:
+        return "quota budget used up"
+    yt = yt or _youtube().client()
+    yt.send_chat_message(room, settings["links_text"][:MAX_CHAT_LEN])
+    spend(COST_INSERT, now)
+
+    def fn(s):
+        ln = s.get("links") if isinstance(s.get("links"), dict) else {}
+        lasts = ln.get("last") if isinstance(ln.get("last"), dict) else {}
+        lasts[room] = int(now)
+        ln["last"] = dict(list(lasts.items())[-6:])
+        counts = ln.get("count") if isinstance(ln.get("count"), dict) else {}
+        counts = {day: counts.get(day, 0) + 1}        # only today's count is needed
+        ln["count"] = counts
+        ln["last_posted"] = int(now)
+        s["links"] = ln
+    _update_state(fn)
+    return "posted"
+
+
+def answer_links(messages, room, settings, yt=None, now=None):
+    """Answer the command if it is in these messages. Returns '' when nobody asked."""
+    now = time.time() if now is None else now
+    if not links_ready(settings) or not links_requested(messages, settings["links_command"], now - LINKS_RECENT):
+        return ""
+    return post_links(room, settings, yt, now)
+
+
+def _links_safely(messages, room, settings, yt, now):
+    """The links reply must never break a quiz round."""
+    try:
+        return answer_links(messages, room, settings, yt, now)
+    except Exception as e:
+        _update_state(lambda s: s.update(links_error=str(getattr(e, "message", e))[:200]))
+        return "error"
+
+
+def commands_tick(settings, now=None, yt=None, yt_module=None):
+    """Called every few seconds by the overlay daemon: the optional extra
+    chat reads and the optional timed post. Does nothing (and costs nothing)
+    unless one of them is switched on."""
+    now = time.time() if now is None else now
+    if not links_ready(settings):
+        return []
+    poll, auto = settings["links_poll_seconds"], settings["links_auto_minutes"]
+    due_poll = bool(poll) and now - _cmd["polled"] >= poll
+    due_auto = bool(auto) and now - _cmd["auto"] >= 60
+    if not (due_poll or due_auto):
+        return []
+    if due_poll:
+        _cmd["polled"] = now
+    if due_auto:
+        _cmd["auto"] = now
+    rooms, viewers, _reason = chat_targets(settings, yt_module, now)
+    if not rooms:
+        return []
+    done = []
+    with _round_lock:
+        yt = yt or (yt_module or _youtube()).client()
+        for room in rooms:
+            try:
+                if due_poll and quota_left(settings, now=now) >= COST_LIST + COST_INSERT:
+                    msgs = fetch_messages(room, yt, now)
+                    for m in msgs:
+                        if isinstance(m, dict):
+                            m.setdefault("_room", room)
+                    _remember(msgs, now)          # quiz answers in this read still count
+                    done.append(answer_links(msgs, room, settings, yt, now))
+                if due_auto and viewers != 0:     # nobody watching: save the quota
+                    done.append(post_links(room, settings, yt, now, min_gap=auto * 60))
+            except Exception as e:
+                _update_state(lambda s: s.update(links_error=str(getattr(e, "message", e))[:200]))
+                done.append("error")
+    return [d for d in done if d]
+
+
+def links_view(settings, state=None, now=None):
+    state = state or load_state()
+    links = state.get("links") if isinstance(state.get("links"), dict) else {}
+    return {"posted_today": (links.get("count") or {}).get(pacific_day(now), 0),
+            "daily_max": settings.get("links_daily_max", 0),
+            "last_posted": links.get("last_posted", 0),
+            "error": state.get("links_error", ""),
+            "length": len(settings.get("links_text", "")), "max_length": MAX_CHAT_LEN}
 
 
 # ==============================================================================
@@ -734,6 +883,7 @@ def view(settings):
         "quota_used": quota_used(state), "quota_budget": settings["chat_quota_daily"],
         "delay": _safe_delay(settings),
         "last_round": state.get("last_round"),
+        "links": links_view(settings, state),
         "title": board_title(settings),
         "rounds": data["rounds"], "since": data["since"],
         "player_count": len(players),
