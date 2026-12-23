@@ -324,6 +324,8 @@ func TestLoginPageLinksToTheResetGuide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A Windows checkout can turn the line ends into CRLF
+	guide = bytes.ReplaceAll(guide, []byte("\r\n"), []byte("\n"))
 	for _, h := range []string{"\n## Windows\n", "\n## Linux\n", "\n## Docker\n"} {
 		if !bytes.Contains(guide, []byte(h)) {
 			t.Errorf("docs/reset-password.md has no %q heading", strings.TrimSpace(h))

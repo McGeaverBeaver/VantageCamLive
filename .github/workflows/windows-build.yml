@@ -103,7 +103,8 @@ jobs:
           url="https://github.com/GyanD/codexffmpeg/releases/download/${v}/ffmpeg-${v}-essentials_build.zip"
           echo "FFmpeg: $url"
           curl -fsSL -o ffmpeg.zip "$url"
-          unzip -q ffmpeg.zip -d ffmpeg-src
+          # Windows' own tar reads zip files (the runner's Git Bash has no unzip any more)
+          mkdir -p ffmpeg-src && "$SYSTEMROOT/System32/tar.exe" -xf ffmpeg.zip -C ffmpeg-src
           dir="$(dirname "$(find ffmpeg-src -name ffmpeg.exe | head -1)")"
           cp "$dir/ffmpeg.exe" "$dir/ffprobe.exe" dist/
           cp "$(find ffmpeg-src -maxdepth 2 -name 'LICENSE*' | head -1)" dist/licenses/FFmpeg-LICENSE.txt
@@ -113,7 +114,7 @@ jobs:
       - name: MediaMTX
         run: |
           curl -fsSL -o mtx.zip "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION}_windows_amd64.zip"
-          unzip -q mtx.zip -d mtx
+          mkdir -p mtx && "$SYSTEMROOT/System32/tar.exe" -xf mtx.zip -C mtx
           cp mtx/mediamtx.exe dist/
           cp mtx/LICENSE dist/licenses/MediaMTX-LICENSE.txt
 
