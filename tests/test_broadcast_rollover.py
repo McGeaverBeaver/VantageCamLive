@@ -37,6 +37,11 @@ class FakeYT:
         self.fail = {}            # method name -> number of calls to refuse
         self.seq = 0
         self.kill_new_on_complete = False
+        # What the real YouTube did on 2026-12-23: Go Live is refused for a
+        # broadcast with auto-start on; "testing" only exists with a monitor
+        # stage. refuse_manual: Go Live refused whatever the settings are, the
+        # broadcast only starts when its stream key reconnects.
+        self.refuse_manual = False
 
     def add(self, bid, stream, title=TITLE, lifecycle="live", started="2026-12-01T12:00:00Z", **extra):
         self.b[bid] = dict({"id": bid, "title": title, "description": "The lake, live.",
@@ -82,15 +87,32 @@ class FakeYT:
 
     def transition(self, bid, status):
         self._call("transition", bid, status)
+        b = self.b[bid]
+        if status == "testing":
+            raise YouTubeError("YouTube API error 403: Invalid transition")
         if status == "live":
-            self.b[bid]["lifecycle"] = "live"
+            if b["lifecycle"] != "live" and (b.get("auto_start") or self.refuse_manual):
+                raise YouTubeError("YouTube API error 403: Invalid transition")
+            b["lifecycle"] = "live"
         elif status == "complete":
-            self.b[bid]["lifecycle"] = "complete"
+            b["lifecycle"] = "complete"
             if self.kill_new_on_complete:
                 for other in self.b.values():
                     if other["id"] != bid and other["lifecycle"] == "live":
                         other["lifecycle"] = "complete"
-        return self.b[bid]["lifecycle"]
+        return b["lifecycle"]
+
+    def set_auto_start(self, bid, enabled):
+        self._call("auto_start", bid, enabled)
+        self.b[bid]["auto_start"] = enabled
+        return True
+
+    def reconnect(self, stream):
+        """The stream key drops and connects again: YouTube starts the
+        waiting broadcasts that have auto-start on."""
+        for b in self.b.values():
+            if b["bound_stream_id"] == stream and b["lifecycle"] == "ready" and b.get("auto_start"):
+                b["lifecycle"] = "live"
 
     def get_broadcast(self, bid):
         self._call("get", bid)
@@ -377,21 +399,78 @@ class RolloverTest(unittest.TestCase):
         self.assertFalse(self.tick(end + 120))
         self.assertEqual(len(self.yt.calls), calls)
 
-    def test_broadcast_with_a_monitor_stage_goes_through_testing(self):
+    def test_new_broadcast_is_made_without_auto_start_so_go_live_is_accepted(self):
+        # 2026-12-23: with auto-start on, YouTube answered every Go Live with
+        # "Invalid transition"
         self.ro.save_settings({"main_enabled": True})
-        real = self.yt.transition
-        seen = []
-
-        def transition(bid, status):
-            if status == "live" and "testing" not in seen:
-                seen.append("refused")
-                raise YouTubeError("YouTube API error 403: Invalid transition")
-            seen.append(status)
-            return real(bid, status)
-
-        self.yt.transition = transition
         self.run_until_idle("2026-12-23 07:48")
-        self.assertEqual(seen[:3], ["refused", "testing", "live"])
+        self.assertFalse(self.yt.b["new1"]["auto_start"])
+        self.assertEqual(self.yt.live("S1"), ["new1"])
+        self.assertNotIn(("transition", "new1", "testing"), self.yt.calls)
+
+    def reconnects(self):
+        import vertical_stream
+        asked = []
+
+        def request(pause=0):
+            asked.append(pause)
+            self.yt.reconnect("S2")
+            return True
+
+        vertical_stream.request_reconnect = request
+        return asked
+
+    def test_refused_go_live_on_vertical_reconnects_the_vertical_feed_once(self):
+        self.ro.save_settings({"vertical_enabled": True})
+        self.yt.refuse_manual = True
+        asked = self.reconnects()
+        self.run_until_idle("2026-12-23 07:48")
+        self.assertEqual(asked, [self.ro.RECONNECT_PAUSE])
+        self.assertIn(("auto_start", "new1", True), self.yt.calls)
+        self.assertEqual(self.yt.live("S2"), ["new1"])
+        self.assertEqual(self.yt.live("S1"), ["old1"])
+        self.assertEqual(self.stream("vertical")["last_status"], "ok")
+        self.assertEqual(self.yt.names().count("transition"), 2)      # one refused Go Live, one "complete"
+
+    def test_refused_go_live_on_main_never_reconnects_and_leaves_it_alone(self):
+        self.ro.save_settings({"main_enabled": True})
+        self.yt.refuse_manual = True
+        asked = self.reconnects()
+        self.run_until_idle("2026-12-23 07:48")
+        self.assertEqual(asked, [])
+        self.assertEqual(self.yt.live("S1"), ["old1"])
+        self.assertNotIn("new1", self.yt.b)
+        self.assertEqual(self.stream()["last_status"], "failed")
+
+    def test_reconnect_that_does_not_help_gives_up_and_removes_the_new_broadcast(self):
+        self.ro.save_settings({"vertical_enabled": True})
+        self.yt.refuse_manual = True
+        import vertical_stream
+        asked = []
+        vertical_stream.request_reconnect = lambda pause=0: asked.append(pause) or True
+        self.run_until_idle("2026-12-23 07:48", limit=400)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.yt.live("S2"), ["oldv"])
+        self.assertNotIn("new1", self.yt.b)
+        self.assertEqual(self.stream("vertical")["last_status"], "failed")
+
+    def test_broadcast_youtube_already_started_is_not_asked_again(self):
+        self.ro.save_settings({"main_enabled": True})
+        real = self.yt.bind_broadcast
+
+        def bind(bid, stream_id):
+            real(bid, stream_id)
+            self.yt.b[bid]["lifecycle"] = "liveStarting"
+            return self.yt.record(bid)
+
+        self.yt.bind_broadcast = bind
+        now = at("2026-12-23 07:48")
+        for _ in range(6):
+            self.tick(now)
+            now += 5
+        self.assertNotIn(("transition", "new1", "live"), self.yt.calls)
+        self.yt.b["new1"]["lifecycle"] = "live"
+        self.run_until_idle(now)
         self.assertEqual(self.yt.live("S1"), ["new1"])
 
     def test_restart_in_the_middle_resumes_without_a_second_broadcast(self):

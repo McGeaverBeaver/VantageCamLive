@@ -1441,7 +1441,7 @@ vertical_output_args() {
 # can take down. Writes vertical_status.json for the WebUI's live indicator.
 if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
     (
-        fails=0; last_state=""; last_note=""
+        fails=0; last_state=""; last_note=""; reconnect_pause=""
         set_state() {
             # write on a change, and every call while streaming (heartbeat)
             if [ "$1" != "$last_state" ] || [ "${2:-}" != "$last_note" ] || [ "$1" = "streaming" ]; then
@@ -1497,12 +1497,25 @@ if [ "$DIRECT_YOUTUBE_MODE" = "true" ]; then
                 if [ "$VERTICAL_ENABLED" != "true" ]; then kill "$pid" 2>/dev/null; fi
                 # Key replaced in the WebUI: reconnect so the relay uses it
                 if [ -f "$RUNTIME_DIR/vertical_reconnect" ]; then
+                    # "pause=N": stay away N seconds so YouTube sees the key
+                    # go and come back (it starts a waiting broadcast then)
+                    reconnect_pause=$(sed -n 's/^pause=\([0-9]\{1,2\}\)$/\1/p' "$RUNTIME_DIR/vertical_reconnect" 2>/dev/null | head -n 1)
                     rm -f "$RUNTIME_DIR/vertical_reconnect"
-                    log "[Vertical] stream key replaced - reconnecting"
+                    if [ -n "$reconnect_pause" ]; then
+                        log "[Vertical] reconnecting on request, after a ${reconnect_pause}s pause"
+                    else
+                        log "[Vertical] stream key replaced - reconnecting"
+                    fi
                     kill "$pid" 2>/dev/null; fails=0
                 fi
             done
             wait "$pid" 2>/dev/null
+            if [ -n "$reconnect_pause" ]; then
+                set_state connecting "Reconnecting to the vertical ingest"
+                sleep "$reconnect_pause"
+                reconnect_pause=""; fails=0
+                continue
+            fi
             ran=$(( $(date +%s) - started ))
             fails=$((fails + 1))
             backoff=$(( fails * 5 )); [ "$backoff" -gt 60 ] && backoff=60

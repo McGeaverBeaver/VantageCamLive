@@ -87,6 +87,7 @@ PREFLIGHT_SECONDS = 60        # how often "is it live?" is asked while waiting i
 JOB_LIMIT_SECONDS = 20 * 60   # a rollover that has not gone live by then is given up
 MAX_ATTEMPTS = 6
 LIVE_WAIT_SECONDS = 90
+RECONNECT_PAUSE = 15          # seconds the vertical feed stays away so YouTube sees it reconnect
 SETTLE_SECONDS = 15
 HOLD_SECONDS = 300
 REQUEST_MAX_AGE = 600
@@ -401,7 +402,7 @@ def preflight(stream, snap, now, scheduled=True):
 def new_job(stream, broadcast, stream_id, day, now, manual=False):
     keep = ("id", "title", "description", "privacy", "dvr", "latency", "auto_start",
             "auto_stop", "thumbnail", "watch_url")
-    return {"step": "create", "day": day, "manual": bool(manual), "stream_id": stream_id,
+    return {"step": "create", "stream": stream, "day": day, "manual": bool(manual), "stream_id": stream_id,
             "old": {k: broadcast.get(k) for k in keep}, "new_id": "", "new_url": "",
             "started": int(now), "attempts": 0, "retry_after": 0, "asked_live": 0,
             "ended_old": 0, "error": "", "notes": []}
@@ -410,6 +411,22 @@ def new_job(stream, broadcast, stream_id, day, now, manual=False):
 def _is_transition_refusal(error):
     text = getattr(error, "message", str(error)).lower()
     return "invalidtransition" in text or "invalid transition" in text
+
+
+def _reconnect_vertical(job, yt, log, why):
+    """Second way to start the new vertical broadcast: switch its auto-start
+    on and reconnect the 9:16 feed. Returns False when that cannot be done."""
+    try:
+        import vertical_stream
+        yt.set_auto_start(job["new_id"], True)
+        if not vertical_stream.request_reconnect(RECONNECT_PAUSE):
+            return False
+    except Exception as e:
+        log(f"could not reconnect the vertical stream ({getattr(e, 'message', e)})")
+        return False
+    log(f"Go Live refused ({why}) - reconnecting the vertical stream so YouTube starts "
+        "the new broadcast itself (the main stream is not touched)")
+    return True
 
 
 def _dress(job, yt, log):
@@ -452,7 +469,9 @@ def advance(job, yt, now, log=lambda m: None):
     if step == "create":
         b = yt.insert_broadcast(old.get("title") or "Live stream", old.get("description") or "",
                                 old.get("privacy") or "public",
-                                auto_start=old.get("auto_start") is not False,
+                                # off: Go Live is asked for below. With it on,
+                                # YouTube refuses that request ("Invalid transition")
+                                auto_start=False,
                                 auto_stop=old.get("auto_stop") is not False,
                                 dvr=old.get("dvr"), latency=old.get("latency"))
         job.update(new_id=b["id"], new_url=b.get("watch_url", ""), step="bind")
@@ -465,16 +484,25 @@ def advance(job, yt, now, log=lambda m: None):
         job["step"] = "live"          # first: a crash in here must not repeat it
         _dress(job, yt, log)
     elif step == "live":
+        b = yt.get_broadcast(job["new_id"])
+        if b is None:
+            return "failed", "the new broadcast disappeared before it went live"
+        if b.get("lifecycle") in ("live", "liveStarting"):
+            job.update(step="wait", asked_live=int(now))
+            log(f"YouTube is already starting the new broadcast ({b.get('lifecycle')})")
+            return None
         try:
             lifecycle = yt.transition(job["new_id"], "live")
         except Exception as e:
-            if not _is_transition_refusal(e) or job.get("via_testing"):
+            if not _is_transition_refusal(e) or job.get("reconnected") or job.get("stream") != "vertical":
                 raise
-            # A broadcast with a monitor stage must pass through "testing"
-            log(f"direct Go Live refused ({getattr(e, 'message', e)}) - going through testing")
-            yt.transition(job["new_id"], "testing")
-            job["via_testing"] = True
-            job["retry_after"] = int(now) + 10
+            # YouTube refuses Go Live for a second broadcast on a key that is
+            # already sending (seen 2026-12-23). It does start a waiting
+            # broadcast by itself at the moment the key connects, so the
+            # vertical feed reconnects once. Never done for the main stream.
+            if not _reconnect_vertical(job, yt, log, getattr(e, "message", e)):
+                raise
+            job.update(step="wait", asked_live=int(now) + RECONNECT_PAUSE, reconnected=int(now))
             return None
         job.update(step="wait", asked_live=int(now))
         log(f"Go Live accepted (lifecycle {lifecycle})")

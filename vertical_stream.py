@@ -156,13 +156,22 @@ RUNTIME_DIR = os.getenv("VANTAGECAM_RUNTIME_DIR", "/tmp/vantagecam")
 RECONNECT_FILE = os.path.join(RUNTIME_DIR, "vertical_reconnect")
 
 
-def request_reconnect():
-    """Ask the forwarder to drop and re-open its ingest connection (new key)."""
+RECONNECT_PAUSE_MAX = 60
+
+
+def request_reconnect(pause=0):
+    """Ask the forwarder to drop and re-open its ingest connection (new key).
+    With a pause (seconds, up to 60) it stays disconnected that long first, so
+    YouTube notices the stream key went away and came back: that is the
+    moment YouTube starts a waiting broadcast by itself. The main 16:9 stream
+    is not involved."""
+    pause = max(0, min(RECONNECT_PAUSE_MAX, int(pause or 0)))
     try:
         with open(RECONNECT_FILE, "w") as f:
-            f.write(str(int(time.time())))
+            f.write(f"pause={pause}\n" if pause else str(int(time.time())))
+        return True
     except OSError:
-        pass
+        return False
 
 
 def crop_filter():

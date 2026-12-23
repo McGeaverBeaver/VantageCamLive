@@ -171,9 +171,10 @@ def _wait_for(yt, bid, wanted, sleep, limit=60):
     return lifecycle
 
 
-def go_live(yt, broadcast, log, sleep=time.sleep):
-    """Take a waiting broadcast live. With a monitor stage YouTube wants
-    'testing' first. Returns the lifecycle YouTube reports at the end."""
+RECONNECT_PAUSE = 15
+
+
+def _press_go_live(yt, broadcast, log, sleep):
     bid, lifecycle = broadcast["id"], broadcast.get("lifecycle")
     if lifecycle in ("ready", "created") and broadcast.get("monitor_stream"):
         log("the broadcast has a preview stage - asking for it first")
@@ -182,16 +183,38 @@ def go_live(yt, broadcast, log, sleep=time.sleep):
     elif lifecycle == "testStarting":
         lifecycle = _wait_for(yt, bid, ("testing", "live", "liveStarting"), sleep)
     if lifecycle not in ("live", "liveStarting"):
-        try:
-            yt.transition(bid, "live")
-        except Exception as e:
-            if not _refused_transition(e) or lifecycle == "testing":
-                raise
-            log(f"direct Go Live refused ({getattr(e, 'message', e)}) - going through the preview stage")
-            yt.transition(bid, "testing")
-            _wait_for(yt, bid, ("testing", "live", "liveStarting"), sleep)
-            yt.transition(bid, "live")
+        yt.transition(bid, "live")
     return _wait_for(yt, bid, ("live",), sleep) or "gone"
+
+
+def go_live(yt, broadcast, log, sleep=time.sleep, reconnect=None):
+    """Take a waiting broadcast live. With a monitor stage YouTube wants
+    'testing' first. YouTube can refuse Go Live for a key that is already
+    sending ("Invalid transition", seen 2026-12-23); it does start a waiting
+    broadcast by itself when the key connects, so `reconnect` (a function
+    that makes the vertical feed reconnect) is the second way. Returns the
+    lifecycle YouTube reports at the end."""
+    bid = broadcast["id"]
+    try:
+        return _press_go_live(yt, broadcast, log, sleep)
+    except Exception as e:
+        if not _refused_transition(e) or reconnect is None:
+            raise
+        log(f"Go Live refused ({getattr(e, 'message', e)}) - reconnecting the vertical stream "
+            "so YouTube starts the broadcast itself (the main stream is not touched)")
+    try:
+        yt.set_auto_start(bid, True)
+    except Exception as e:
+        log(f"auto-start left as it is ({getattr(e, 'message', e)})")
+    if not reconnect():
+        raise RuntimeError("the vertical stream could not be asked to reconnect")
+    sleep(RECONNECT_PAUSE)
+    return _wait_for(yt, bid, ("live",), sleep, limit=120) or "gone"
+
+
+def _reconnect_feed():
+    import vertical_stream
+    return vertical_stream.request_reconnect(RECONNECT_PAUSE)
 
 
 def create(yt, snap, log):
@@ -219,7 +242,9 @@ def create(yt, snap, log):
     privacy = source.get("privacy") or "public"
     if vertical_settings().get("follow_privacy", True) and main.get("privacy"):
         privacy = main["privacy"]
-    b = yt.insert_broadcast(title, source.get("description") or "", privacy, auto_start=True,
+    # auto-start off: Go Live is asked for right after (YouTube refuses that
+    # request for a broadcast it is meant to start itself)
+    b = yt.insert_broadcast(title, source.get("description") or "", privacy, auto_start=False,
                             auto_stop=False, dvr=source.get("dvr"), latency=source.get("latency"))
     log(f"created broadcast {b['id']} ('{title}', {privacy})")
     b = yt.bind_broadcast(b["id"], stream_id)
@@ -232,7 +257,7 @@ def create(yt, snap, log):
     return b
 
 
-def rescue(yt, yt_module, snap, verdict, log, record, sleep=time.sleep):
+def rescue(yt, yt_module, snap, verdict, log, record, sleep=time.sleep, reconnect=None):
     """Create (if needed) and go live. Returns (ok, message)."""
     try:
         if verdict == "create":
@@ -253,7 +278,7 @@ def rescue(yt, yt_module, snap, verdict, log, record, sleep=time.sleep):
                 log(f"auto-stop left as it is ({getattr(e, 'message', e)})")
         title = broadcast.get("title", "")
         log(f"pressing Go Live for '{title}' ({broadcast['id']}, {broadcast.get('lifecycle')})")
-        lifecycle = go_live(yt, broadcast, log, sleep)
+        lifecycle = go_live(yt, broadcast, log, sleep, reconnect=reconnect or _reconnect_feed)
     except Exception as e:
         message = getattr(e, "message", f"{type(e).__name__}: {e}")
         record(f"Vertical broadcast could not be started: {message}", "error")

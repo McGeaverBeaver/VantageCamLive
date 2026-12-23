@@ -477,25 +477,34 @@ class YouTubeClient:
                                data=body, method="PUT")
         return result.get("status", {}).get("privacyStatus")
 
-    def set_auto_stop(self, broadcast_id, enabled):
-        """Change only "end the broadcast when the stream stops" (auto-stop).
-        The rest of the broadcast's settings are read first and sent back as
-        they are (liveBroadcasts.list + update, 1 unit each). Returns True
-        when something was changed."""
+    def _set_content_flag(self, broadcast_id, name, enabled):
+        """Change one on/off setting of a broadcast. The rest of its settings
+        are read first and sent back as they are (liveBroadcasts.list +
+        update, 1 unit each). Returns True when something was changed."""
         params = urlencode({"part": "id,contentDetails", "id": broadcast_id})
         items = (self._request(f"{API_BASE}/liveBroadcasts?{params}") or {}).get("items") or []
         if not items:
             return False
         details = dict(items[0].get("contentDetails") or {})
-        if details.get("enableAutoStop") is bool(enabled):
+        if details.get(name) is bool(enabled):
             return False
-        details["enableAutoStop"] = bool(enabled)
+        details[name] = bool(enabled)
         for read_only in ("boundStreamId", "boundStreamLastUpdateTimeMs"):
             details.pop(read_only, None)
         body = json.dumps({"id": broadcast_id, "contentDetails": details}).encode()
         self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'part': 'contentDetails'})}",
                       data=body, method="PUT", timeout=20)
         return True
+
+    def set_auto_stop(self, broadcast_id, enabled):
+        """Change only "end the broadcast when the stream stops" (auto-stop)."""
+        return self._set_content_flag(broadcast_id, "enableAutoStop", enabled)
+
+    def set_auto_start(self, broadcast_id, enabled):
+        """Change only "start the broadcast when the stream connects"
+        (auto-start). YouTube acts on it at the moment a stream key connects,
+        not for a key that is already sending."""
+        return self._set_content_flag(broadcast_id, "enableAutoStart", enabled)
 
     def set_title(self, broadcast_id, title, expect=None):
         """Change a broadcast's title (liveBroadcasts.list + update, 1 quota

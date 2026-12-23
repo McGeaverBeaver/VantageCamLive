@@ -23,6 +23,7 @@ class FakeYT:
         self.calls = []
         self.refuse_live = 0
         self.stuck = False
+        self.refuse_manual = False     # Go Live refused: only a reconnect of the key starts it
 
     def add(self, bid, stream, lifecycle, **extra):
         self.b[bid] = dict({"id": bid, "title": "Vertical cam", "description": "d", "privacy": "unlisted",
@@ -36,7 +37,7 @@ class FakeYT:
         self.calls.append(("transition", bid, status))
         b = self.b[bid]
         if status == "live":
-            if b["monitor_stream"] and b["lifecycle"] != "testing":
+            if (b["monitor_stream"] and b["lifecycle"] != "testing") or self.refuse_manual:
                 raise YouTubeError("YouTube API error 403: Invalid transition")
             if self.refuse_live:
                 self.refuse_live -= 1
@@ -46,6 +47,17 @@ class FakeYT:
         else:
             b["lifecycle"] = status
         return b["lifecycle"]
+
+    def set_auto_start(self, bid, enabled):
+        self.calls.append(("auto_start", bid, enabled))
+        self.b[bid]["auto_start"] = enabled
+        return True
+
+    def reconnect(self):
+        for b in self.b.values():
+            if b["lifecycle"] in ("ready", "testing") and b.get("auto_start"):
+                b["lifecycle"] = "live"
+        return True
 
     def set_auto_stop(self, bid, enabled):
         self.calls.append(("auto_stop", bid, enabled))
@@ -148,6 +160,21 @@ class VerticalRescueTest(unittest.TestCase):
         self.tick(1000 + self.R.WAIT_SECONDS)
         self.assertEqual(self.transitions(), [("transition", "v1", "testing"), ("transition", "v1", "live")])
         self.assertEqual(self.yt.b["v1"]["lifecycle"], "live")
+
+    def test_refused_go_live_reconnects_the_vertical_feed_so_youtube_starts_it(self):
+        # 2026-12-23: YouTube answered Go Live with "Invalid transition" for a
+        # key that was already sending
+        self.yt.add("v1", "S2", "ready")
+        self.yt.refuse_manual = True
+        asked = []
+        self.R._reconnect_feed = lambda: asked.append(1) or self.yt.reconnect()
+        self.tick(1000)
+        self.tick(1000 + self.R.WAIT_SECONDS)
+        self.assertEqual(asked, [1])
+        self.assertIn(("auto_start", "v1", True), self.yt.calls)
+        self.assertEqual(self.yt.b["v1"]["lifecycle"], "live")
+        self.assertEqual(self.yt.b["main"]["lifecycle"], "live")
+        self.assertTrue(all(c[1] != "main" for c in self.yt.calls))
 
     def test_no_broadcast_creates_one_like_the_last_vertical_one(self):
         self.yt.add("oldv", "S2", "complete", title="Vertical cam", privacy="unlisted")
