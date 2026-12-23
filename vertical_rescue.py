@@ -264,6 +264,11 @@ def rescue(yt, yt_module, snap, verdict, log, record, sleep=time.sleep):
         record(f"Vertical broadcast '{title}' taken live "
                + ("(created because there was none)" if verdict == "create" else "(YouTube had not started it)"),
                "success")
+        try:        # the new vertical broadcast is now the channel's newest: let the main one follow
+            import broadcast_rollover
+            broadcast_rollover.main_after_vertical("the vertical broadcast was started again", log=print)
+        except Exception as e:
+            log(f"main rollover not asked for ({type(e).__name__}: {e})")
         return True, f"the vertical broadcast '{title}' is live"
     record(f"Vertical broadcast asked to go live, but YouTube reports it as {lifecycle}", "warn")
     return False, f"YouTube reports the broadcast as {lifecycle}"

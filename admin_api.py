@@ -2420,8 +2420,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             if saved[key] != before[key]:
                 events.record("rollover", f"{broadcast_rollover.LABELS[stream]} sunrise rollover switched "
                               + ("on" if saved[key] else "off"), "info")
+        if saved["main_last"] != before["main_last"]:
+            events.record("rollover", "Keep the main stream as the channel's live link switched "
+                          + ("on" if saved["main_last"] else "off"), "info")
         log(f"Sunrise rollover settings saved (main={saved['main_enabled']}, vertical={saved['vertical_enabled']}, "
-            f"{saved['minutes_before']} min before sunrise)")
+            f"{saved['minutes_before']} min before sunrise, main last={saved['main_last']})")
         self.send_json({"ok": True, "message": "Saved.", **rollover_view()})
 
     def _handle_rollover_now(self):

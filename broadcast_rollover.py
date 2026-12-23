@@ -66,7 +66,15 @@ HOLD_FILE = os.path.join(CONFIG_DIR, "rollover_hold")
 
 STREAMS = ("main", "vertical")
 LABELS = {"main": "Main 16:9", "vertical": "Vertical 9:16"}
-DEFAULTS = {"main_enabled": False, "vertical_enabled": False, "minutes_before": 5}
+DEFAULTS = {"main_enabled": False, "vertical_enabled": False, "minutes_before": 5,
+            "main_last": False}
+# YouTube sends a channel's /live address (and the "live" badge on the channel
+# page) to the public broadcast that started most recently. So the vertical
+# stream is always rolled over first and the main one last, and with
+# main_last on, any new vertical broadcast (rollover or automatic recovery)
+# is followed by a fresh main broadcast.
+START_ORDER = ("vertical", "main")
+FOLLOW_MIN_GAP = 30 * 60      # a flapping vertical stream cannot roll the main one over and over
 MINUTES_MAX = 120
 
 # Cook's Bay, Innisfil - used only when the weather location is not set
@@ -126,7 +134,7 @@ def _write_json(path, data):
 def sanitize(raw):
     raw = raw if isinstance(raw, dict) else {}
     out = dict(DEFAULTS)
-    for key in ("main_enabled", "vertical_enabled"):
+    for key in ("main_enabled", "vertical_enabled", "main_last"):
         out[key] = raw.get(key) is True
     try:
         minutes = int(float(raw.get("minutes_before", DEFAULTS["minutes_before"])))
@@ -215,6 +223,27 @@ def request_now(stream, now=None):
     data = data if isinstance(data, dict) else {}
     data[stream] = int(now)
     _write_json(REQUEST_FILE, data)
+
+
+def main_after_vertical(reason, now=None, log=None):
+    """A new vertical broadcast just went live. With main_last on, ask for a
+    main rollover so the main broadcast is the newest again. Returns True
+    when it was asked for."""
+    now = time.time() if now is None else now
+    if not load_settings()["main_last"]:
+        return False
+    main = load_state()["streams"]["main"]
+    if main["job"]:
+        return False
+    if main["last_status"] == "ok" and now - main["last_at"] < FOLLOW_MIN_GAP:
+        if log:
+            log("[Rollover] Main 16:9: not rolled over after the new vertical broadcast "
+                "(it was rolled over less than 30 minutes ago)")
+        return False
+    request_now("main", now)
+    if log:
+        log(f"[Rollover] Main 16:9: rollover asked for so it stays the channel's live link ({reason})")
+    return True
 
 
 def take_request(stream, now):
@@ -583,13 +612,20 @@ def tick(now=None, yt_module=None, log=_log, record=_record):
         import youtube_api as yt_module
     plan = None
     busy = False
-    for stream in STREAMS:
+    for stream in START_ORDER:
         st = state["streams"][stream]
         if st["job"]:
             busy = run_job(stream, st, yt_module.client(), now, log, record)
             if not busy:
                 yt_module.invalidate_snapshot()
             save_state(state)
+            if not busy and stream == "vertical" and st["last_status"] == "ok" and st["last_at"] == int(now):
+                main = state["streams"]["main"]
+                today = local_day(now).isoformat()
+                due_anyway = (settings["main_enabled"] and main["last_date"] != today
+                              and main["closed_date"] != today)
+                if not due_anyway:
+                    main_after_vertical("the vertical stream was rolled over", now, log)
             # one stream at a time: the other one starts on a later pass
             return True
         manual = take_request(stream, now)
@@ -700,7 +736,7 @@ def view(now=None):
         "settings": settings, "minutes_max": MINUTES_MAX,
         "location": {"lat": lat, "lon": lon, "timezone": getattr(tz, "key", "UTC"), "source": source},
         "sunrise": plan["next_sunrise"], "sunrise_text": _stamp(plan["next_sunrise"], tz),
-        "window_minutes": WINDOW_SECONDS // 60,
+        "window_minutes": WINDOW_SECONDS // 60, "order": [LABELS[s] for s in START_ORDER],
         "vertical_on": vertical_on(),
         "streams": streams,
     }

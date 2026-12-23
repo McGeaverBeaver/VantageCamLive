@@ -215,14 +215,16 @@ class RolloverTest(unittest.TestCase):
 
     def test_everything_is_off_by_default(self):
         s = self.ro.load_settings()
-        self.assertEqual(s, {"main_enabled": False, "vertical_enabled": False, "minutes_before": 5})
+        self.assertEqual(s, {"main_enabled": False, "vertical_enabled": False, "minutes_before": 5,
+                             "main_last": False})
         self.assertFalse(self.tick("2026-12-23 07:48"))
         self.assertEqual(self.yt.calls, [])
         self.assertEqual(self.mod.snapshots, 0)
 
     def test_settings_are_cleaned(self):
         s = self.ro.save_settings({"main_enabled": "yes", "vertical_enabled": True, "minutes_before": 500})
-        self.assertEqual(s, {"main_enabled": False, "vertical_enabled": True, "minutes_before": 120})
+        self.assertEqual(s, {"main_enabled": False, "vertical_enabled": True, "minutes_before": 120,
+                             "main_last": False})
         self.assertEqual(self.ro.save_settings({"minutes_before": -3})["minutes_before"], 0)
         self.assertEqual(self.ro.save_settings({"minutes_before": "abc"})["minutes_before"], 5)
 
@@ -268,15 +270,39 @@ class RolloverTest(unittest.TestCase):
         self.run_until_idle("2026-12-24 07:49")
         self.assertEqual(self.yt.live("S1"), ["new2"])
 
-    def test_both_streams_roll_over_one_after_the_other(self):
+    def test_both_streams_roll_over_vertical_first_and_main_last(self):
         self.ro.save_settings({"main_enabled": True, "vertical_enabled": True})
         self.run_until_idle("2026-12-23 07:48")
+        self.assertEqual(self.yt.live("S2"), ["new1"])
+        self.assertEqual(self.yt.live("S1"), ["new2"])            # the main one started last: it is the newest
+        self.assertEqual(self.yt.b["new1"]["title"], "Vertical cam")
+        done_vertical = self.yt.calls.index(("transition", "oldv", "complete"))
+        first_main = next(i for i, c in enumerate(self.yt.calls) if c[0] == "insert" and c[1] == TITLE)
+        self.assertLess(done_vertical, first_main)
+
+    def test_main_last_follows_a_vertical_only_rollover(self):
+        self.ro.save_settings({"vertical_enabled": True, "main_last": True})
+        self.run_until_idle("2026-12-23 07:48")
+        self.assertEqual(self.yt.live("S2"), ["new1"])
+        self.assertEqual(self.yt.live("S1"), ["new2"])
+        self.assertEqual(self.stream()["last_status"], "ok")
+
+    def test_without_main_last_a_vertical_rollover_leaves_main_alone(self):
+        self.ro.save_settings({"vertical_enabled": True})
+        self.run_until_idle("2026-12-23 07:48")
+        self.assertEqual(self.yt.live("S1"), ["old1"])
+
+    def test_main_follows_a_restarted_vertical_broadcast_but_not_over_and_over(self):
+        self.ro.save_settings({"main_last": True})
+        now = at("2026-12-23 15:00")
+        self.assertTrue(self.ro.main_after_vertical("test", now))
+        self.run_until_idle(now)
         self.assertEqual(self.yt.live("S1"), ["new1"])
-        self.assertEqual(self.yt.live("S2"), ["new2"])
-        self.assertEqual(self.yt.b["new2"]["title"], "Vertical cam")
-        done_main = self.yt.calls.index(("transition", "old1", "complete"))
-        first_vertical = next(i for i, c in enumerate(self.yt.calls) if c[0] == "insert" and c[1] == "Vertical cam")
-        self.assertLess(done_main, first_vertical)
+        self.assertEqual(self.yt.live("S2"), ["oldv"])
+        self.assertFalse(self.ro.main_after_vertical("test", now + 600))   # flapping vertical stream
+        self.assertTrue(self.ro.main_after_vertical("test", now + 3600))
+        self.ro.save_settings({"main_last": False})
+        self.assertFalse(self.ro.main_after_vertical("test", now + 9000))
 
     def test_vertical_switched_off_is_skipped_with_the_reason(self):
         self.ro.save_settings({"vertical_enabled": True})
