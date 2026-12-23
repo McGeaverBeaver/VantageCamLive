@@ -1303,12 +1303,12 @@
             <div class="muted">Uses the weather alerts already shown on the stream and the YouTube sign-in you already set up. YouTube is only contacted when an alert starts, changes or ends.</div></div>
         </div>
         <div class="lf-form">
-          <label style="grid-column:1/-1">Normal title <span class="muted">(put back when the alert ends; blank = whatever the title was before the alert)</span>
+          <label style="grid-column:1/-1">Everyday title of the main stream <span class="muted">(put back when the alert ends; blank = whatever the title was before the alert)</span>
             <span class="lf-inline"><input type="text" id="atDefault" maxlength="100"><button id="btnAtUseMain" type="button">Use the title it has now</button></span></label>
           <label style="grid-column:1/-1">Title during an alert <span class="muted">(<b>{alert}</b> becomes the alert&rsquo;s name, <b>{emoji}</b> a matching symbol, <b>{location}</b> your weather location)</span>
             <input type="text" id="atTemplate" maxlength="200">
             <span class="muted">For example: <span id="atExample"></span></span></label>
-          <label style="grid-column:1/-1">Normal title of the vertical stream <span class="muted">(blank = the vertical stream&rsquo;s title is never changed)</span>
+          <label style="grid-column:1/-1">Everyday title of the vertical stream <span class="muted">(put back when the alert ends. Fill this in to have alerts named in the vertical stream&rsquo;s title too; blank = its title is never changed. The alert wording above is used for both streams)</span>
             <span class="lf-inline"><input type="text" id="atVertical" maxlength="100"><button id="btnAtUseVert" type="button">Use the title it has now</button></span></label>
           <label class="lf-check"><input type="checkbox" id="atKindWarning"> Warnings</label>
           <label class="lf-check"><input type="checkbox" id="atKindWatch"> Watches</label>

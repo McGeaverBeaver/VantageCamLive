@@ -2385,6 +2385,14 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": False, "message": "invalid JSON"}, 400)
             return
         before = alert_titles.load_settings()
+        for key, name in (("default_title", "normal title"), ("vertical_default_title", "normal title of the vertical stream")):
+            if any(mark in str(raw.get(key, "")) for mark in ("{alert}", "{emoji}", "{location}")):
+                # The alert pattern typed into a "normal title" box would be put on YouTube as it is
+                self.send_json({"ok": False, "message": (
+                    f"The {name} is the title to put back when the alert ends, so it cannot contain "
+                    "{alert}, {emoji} or {location}. Type the everyday title, or press "
+                    "\"Use the title it has now\".")}, 400)
+                return
         try:
             saved = alert_titles.save_settings({**before, **raw})
         except OSError as e:
