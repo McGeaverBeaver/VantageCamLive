@@ -64,6 +64,8 @@ import secrets_store
 import lake_facts
 import chat_game
 import vertical_stream
+import alert_titles
+import public_snapshot
 
 # ==============================================================================
 #  CONFIGURATION
@@ -1437,6 +1439,19 @@ def vertical_view():
     return v
 
 
+def alert_titles_view():
+    """Weather-alert titles: settings, what is in force, and the titles the
+    broadcasts have now (to fill in the normal title with one click)."""
+    v = alert_titles.view()
+    snap = youtube_api._read_snapshot() or {}
+    main = snap.get("broadcast") or {}
+    vert = ((snap.get("vertical") or {}).get("broadcast")) or {}
+    v["current"] = {"primary": main.get("title", ""), "vertical": vert.get("title", "")}
+    v["youtube_configured"] = youtube_api.client().configured
+    v["weather_enabled"] = WEATHER_ENABLED
+    return v
+
+
 def build_config_view():
     """Effective configuration with every secret masked."""
     def mask(value):
@@ -1884,6 +1899,17 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json(build_config_view())
         elif path == "/api/vertical":
             self.send_json(vertical_view())
+        elif path == "/api/titles":
+            self.send_json(alert_titles_view())
+        elif path == "/api/snapshot":
+            self.send_json(public_snapshot.view())
+        elif path == "/api/snapshot/image":
+            # The same picture the public address serves, for the settings page
+            try:
+                with open(public_snapshot.IMAGE_FILE, "rb") as f:
+                    self.send_bytes(f.read(), "image/jpeg")
+            except OSError:
+                self.send_json({"error": "no picture yet"}, 404)
         elif path == "/api/preview/stream":
             self._serve_preview_stream()
         elif path == "/api/preview/snapshot":
@@ -2198,6 +2224,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._handle_layout_save(query)
         elif path == "/api/vertical":
             self._handle_vertical_save(query)
+        elif path == "/api/titles":
+            self._handle_titles_save()
+        elif path == "/api/snapshot":
+            self._handle_snapshot_save()
         elif path == "/api/layout/reset":
             saved = overlay_layout.save(overlay_layout.defaults())
             preview.stop()
@@ -2303,6 +2333,57 @@ class AdminHandler(BaseHTTPRequestHandler):
                                  f"{', from ' + entry['start'] if entry['start'] else ''}"
                                  f"{', until ' + entry['end'] if entry['end'] else ''}")
         self.send_json({"ok": True, "entry": entry, "report": sponsors.report()})
+
+    def _handle_titles_save(self):
+        """Weather-alert title settings. Nothing restarts: alert_titles.py
+        reads them on its next check (within half a minute)."""
+        body = self._read_body(limit=8192)
+        try:
+            raw = json.loads(body or b"{}")
+        except ValueError:
+            raw = None
+        if not isinstance(raw, dict):
+            self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+            return
+        before = alert_titles.load_settings()
+        try:
+            saved = alert_titles.save_settings({**before, **raw})
+        except OSError as e:
+            self.send_json({"ok": False, "message": f"could not save: {e.strerror}"}, 500)
+            return
+        if saved["enabled"] != before["enabled"]:
+            events.record("titles", "Weather-alert titles switched " + ("on" if saved["enabled"] else "off"), "info")
+        log(f"Weather-alert title settings saved (enabled={saved['enabled']})")
+        message = "Saved."
+        if saved["enabled"] and not saved["default_title"]:
+            message = "Saved. With no normal title filled in, the title each broadcast had before the alert is put back."
+        self.send_json({"ok": True, "message": message, **alert_titles_view()})
+
+    def _handle_snapshot_save(self):
+        """Public snapshot settings. public_snapshot.py (its own program and
+        port) picks them up within seconds; nothing restarts."""
+        body = self._read_body(limit=4096)
+        try:
+            raw = json.loads(body or b"{}")
+        except ValueError:
+            raw = None
+        if not isinstance(raw, dict):
+            self.send_json({"ok": False, "message": "invalid JSON"}, 400)
+            return
+        before = public_snapshot.load_settings()
+        try:
+            saved = public_snapshot.save_settings({**before, **raw})
+        except OSError as e:
+            self.send_json({"ok": False, "message": f"could not save: {e.strerror}"}, 500)
+            return
+        if saved["enabled"] != before["enabled"]:
+            events.record("snapshot", "Public snapshot link switched " + ("on" if saved["enabled"] else "off"),
+                          "warn" if saved["enabled"] else "info")
+        log(f"Public snapshot settings saved (enabled={saved['enabled']}, every {saved['interval_minutes']} min)")
+        message = ("Saved. The first picture is ready in under a minute." if saved["enabled"] and not before["enabled"]
+                   else "Saved. The link is switched off and its port is closed." if not saved["enabled"] and before["enabled"]
+                   else "Saved.")
+        self.send_json({"ok": True, "message": message, **public_snapshot.view()})
 
     def _handle_vertical_save(self, query):
         """Vertical 9:16 stream settings. The encoder fixes its outputs at

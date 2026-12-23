@@ -388,6 +388,34 @@ def generate_weather(output_path, width=900, height=350):
     return False
 
 # ================= ALERT GENERATION =================
+# Result of the latest alert check, for other programs (alert_titles.py changes
+# the YouTube title on it). "ok" is False when the feed could not be read: an
+# empty list then means "unknown", never "all clear".
+ALERTS_STATE_FILE = os.path.join(os.getenv("VANTAGECAM_CONFIG_DIR", "/config"), "alerts_state.json")
+_alert_check = {"ok": True, "details": []}
+
+
+def _alert_detail(name, area, alert_type, severity, color):
+    return {"name": (name or "").strip(), "area": (area or "").strip(),
+            "type": alert_type, "severity": severity, "color": color}
+
+
+def write_alerts_state(path=None, now=None):
+    """Save the latest alert check. Never raises: the overlay must not depend on it."""
+    path = path or ALERTS_STATE_FILE
+    try:
+        data = {"at": int(now if now is not None else time.time()), "ok": bool(_alert_check["ok"]),
+                "alerts": [d for d in _alert_check["details"] if d.get("type") != "ENDED"]}
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        return True
+    except Exception as e:
+        if DEBUG_MODE: log(f"[Alerts] could not save the alert state: {e}")
+        return False
+
+
 _EC_COLOUR_MAP = {
     "red": ("red", "extreme"),
     "orange": ("orange", "moderate"),
@@ -409,6 +437,7 @@ async def fetch_ec_alerts():
     never displayed. EC's own alertColourLevel takes priority over keyword
     classification when present.
     """
+    _alert_check.update(ok=False, details=[])
     if not HAS_EC:
         return []
     try:
@@ -416,9 +445,11 @@ async def fetch_ec_alerts():
         await ec.update()
 
         if not ec.alerts:
+            _alert_check["ok"] = True
             return []
 
         processed_alerts = []
+        details = []
         for category, cat_data in ec.alerts.items():
             if category == "endings":
                 continue  # Expired-alert notices - don't show as active
@@ -452,7 +483,9 @@ async def fetch_ec_alerts():
                     alert_type,
                     severity
                 ))
+                details.append(_alert_detail(title, area, alert_type, severity, base_color))
 
+        _alert_check.update(ok=True, details=details)
         return processed_alerts
 
     except Exception as e:
@@ -471,13 +504,16 @@ def fetch_nws_alerts():
     Fetch ALL active NWS alerts for the location (mirrors fetch_ec_alerts).
     Returns list of tuples: [(title, color, issued_text, alert_type, severity), ...]
     """
+    _alert_check.update(ok=False, details=[])
     try:
         url = f"https://api.weather.gov/alerts/active?point={LAT},{LON}"
         headers = {'User-Agent': 'VantageCamLive/3.0'}
         resp = requests.get(url, headers=headers, timeout=10)
+        resp.raise_for_status()
         data = resp.json()
 
         alerts = []
+        details = []
         for feature in data.get('features', []):
             props = feature.get('properties', {})
             title = props.get('event', 'WEATHER ALERT').upper()
@@ -502,6 +538,8 @@ def fetch_nws_alerts():
                     pass
 
             alerts.append((title, base_color, issued_text, alert_type, severity))
+            details.append(_alert_detail(title, props.get('areaDesc', ''), alert_type, severity, base_color))
+        _alert_check.update(ok=True, details=details)
         return alerts
     except Exception as e:
         if DEBUG_MODE: log(f"[NWS-Alert] Error: {e}")
@@ -661,7 +699,10 @@ def fetch_active_alerts():
     """Fetch all active alerts for the configured location (EC or NWS)."""
     country = detect_country()
     if country == "CA":
-        return asyncio.run(fetch_ec_alerts()) if HAS_EC else []
+        if not HAS_EC:
+            _alert_check.update(ok=False, details=[])   # cannot check: unknown, not "clear"
+            return []
+        return asyncio.run(fetch_ec_alerts())
     return fetch_nws_alerts()
 
 
@@ -771,6 +812,7 @@ def generate_alerts(output_path, width=900, height=150):
 def generate_combined(output_path, width=900, weather_height=350, alert_height=150):
     total_height = weather_height + alert_height
     alerts = fetch_active_alerts()
+    write_alerts_state()
     alert_img_on, _, needs_flash, is_statement = generate_alert_layer(
         width, alert_height, flash_state="on", alerts=alerts)
     weather_img = generate_weather_layer(width, weather_height)

@@ -94,6 +94,8 @@ COPY relays.py /relays.py
 COPY rtmp_relay.py /rtmp_relay.py
 COPY vertical_stream.py /vertical_stream.py
 COPY decode_guard.py /decode_guard.py
+COPY alert_titles.py /alert_titles.py
+COPY public_snapshot.py /public_snapshot.py
 RUN sed -i 's/\r$//' /secrets_store.py /redact.py /relays.py /rtmp_relay.py /vertical_stream.py /start.sh /weather.py /audio_api.py /watchdog.py /admin_api.py /overlay_layout.py /ingest_probe.py /youtube_api.py /events.py /sponsors.py /sun_times.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py \
     && chmod +x /start.sh /watchdog.py /admin_api.py /ingest_probe.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py
 
@@ -170,8 +172,8 @@ echo "OK"
 exit 0
 EOF
 
-# 8. Expose ports (8554 RTSP, 9998 Audio API, 9999 Admin WebUI)
-EXPOSE 8554 9998 9999
+# 8. Expose ports (8554 RTSP, 9997 public snapshot picture, 9998 Audio API, 9999 Admin WebUI)
+EXPOSE 8554 9997 9998 9999
 
 # 9. Health check - monitors actual stream health
 # - interval: Check every 45 seconds

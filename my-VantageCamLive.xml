@@ -172,4 +172,5 @@
   <Config Name="RTSP Port" Target="8554" Default="8554" Mode="tcp" Description="RTSP output port (only if ENABLE_LOCAL_STREAM=true)" Type="Port" Display="always" Required="false" Mask="false">8554</Config>
   <Config Name="Audio API Port" Target="9998" Default="9998" Mode="tcp" Description="Audio control API port" Type="Port" Display="always" Required="false" Mask="false">9998</Config>
   <Config Name="Admin WebUI Port" Target="9999" Default="9999" Mode="tcp" Description="Admin dashboard with live stream preview" Type="Port" Display="always" Required="false" Mask="false">9999</Config>
+  <Config Name="Public Snapshot Port" Target="9997" Default="9997" Mode="tcp" Description="One still picture of the camera at /snapshot.jpg with no login, for webcam maps such as Windy. Closed until you switch it on in the WebUI (System, Snapshot link). Publish only this port to the internet, never the Admin WebUI port." Type="Port" Display="advanced" Required="false" Mask="false">9997</Config>
 </Container>

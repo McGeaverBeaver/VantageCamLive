@@ -265,6 +265,7 @@ services:
       - 8554:8554  # Video Output (RTSP) - only if ENABLE_LOCAL_STREAM=true
       - 9998:9998  # Audio API
       - 9999:9999  # Admin WebUI (dashboard + stream preview)
+      # - 9997:9997  # Public snapshot picture (/snapshot.jpg, no login) - only if you switch it on in System > Snapshot link
     restart: unless-stopped
     # Each file holds just the value (chmod 600 on the host). Leave out the
     # ones you do not use. Mounted at /run/secrets/<name>; the app reads them

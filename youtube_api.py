@@ -70,6 +70,15 @@ SNAPSHOT_HEALTHY_MAX_AGE = max(SNAPSHOT_MAX_AGE, float(os.getenv("YOUTUBE_POLL_H
 INGEST_RECEIVING = ("good", "ok", "bad")
 
 
+TITLE_MAX = 100   # YouTube's limit for a title
+
+
+def clean_title(title):
+    """A title YouTube accepts: one line, no angle brackets, at most 100 characters."""
+    title = " ".join(str(title or "").replace("<", "").replace(">", "").split())
+    return title[:TITLE_MAX].rstrip()
+
+
 class YouTubeError(Exception):
     """Raised with a human-readable message and a machine-readable kind."""
 
@@ -412,6 +421,36 @@ class YouTubeClient:
         result = self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'part': 'status'})}",
                                data=body, method="PUT")
         return result.get("status", {}).get("privacyStatus")
+
+    def set_title(self, broadcast_id, title, expect=None):
+        """Change a broadcast's title (liveBroadcasts.list + update, 1 quota
+        unit each). The description and start time are sent back unchanged,
+        because the snippet part replaces all of them.
+
+        expect: titles the broadcast may have now. When it has another one
+        (somebody edited it by hand) nothing is written.
+        Returns {"changed", "current", "previous"}; current is None when the
+        broadcast no longer exists."""
+        title = clean_title(title)
+        if not title:
+            self._fail("bad_request", "the title is empty")
+        params = urlencode({"part": "id,snippet", "id": broadcast_id})
+        items = (self._request(f"{API_BASE}/liveBroadcasts?{params}") or {}).get("items") or []
+        if not items:
+            return {"changed": False, "current": None, "previous": None}
+        sn = items[0].get("snippet", {}) or {}
+        current = sn.get("title", "")
+        if current == title or (expect is not None and current not in expect):
+            return {"changed": False, "current": current, "previous": current}
+        snippet = {"title": title, "description": sn.get("description", ""),
+                   "scheduledStartTime": sn.get("scheduledStartTime")}
+        if sn.get("scheduledEndTime"):
+            snippet["scheduledEndTime"] = sn["scheduledEndTime"]
+        body = json.dumps({"id": broadcast_id, "snippet": snippet}).encode()
+        result = self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'part': 'snippet'})}",
+                               data=body, method="PUT", timeout=20)
+        applied = ((result or {}).get("snippet", {}) or {}).get("title", title)
+        return {"changed": True, "current": applied, "previous": current}
 
     # ---- live chat (Lake Facts chat game) ----------------------------------
 

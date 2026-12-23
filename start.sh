@@ -914,6 +914,28 @@ fi
 if [ ! -f "/config/audio_mode" ]; then echo "muted" > "/config/audio_mode"; fi
 if [ "$WATCHDOG_ENABLED" = "true" ] && [ "$HAS_YOUTUBE_KEY" = "true" ]; then log "--- Starting Self-Healing Watchdog ---"; python3 /watchdog.py & fi
 
+# --- Weather-alert titles: names the alert in the YouTube title while it is in
+# force (alert_titles.py). Reads the weather manager's alert check; never
+# touches the encoder. Idle until enabled in the WebUI.
+(
+    while true; do
+        python3 -u /alert_titles.py run 2>&1 | while IFS= read -r _l; do log "$_l"; done
+        log "[Titles] alert title daemon exited - restarting in 30s"
+        sleep 30
+    done
+) &
+
+# --- Public snapshot: one still picture at an address with no login, on its
+# own port (public_snapshot.py), for webcam maps. The port opens only when the
+# feature is switched on in the WebUI.
+(
+    while true; do
+        nice -n 10 python3 -u /public_snapshot.py run 2>&1 | while IFS= read -r _l; do log "$_l"; done
+        log "[Snapshot] public snapshot daemon exited - restarting in 30s"
+        sleep 30
+    done
+) &
+
 # --- Lake Facts & Trivia: rotates the saved library onto the card and tops it
 # up from Gemini (rarely - see lake_facts.py). Idle until enabled in the WebUI.
 (

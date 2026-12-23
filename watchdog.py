@@ -1304,6 +1304,14 @@ def create_broadcast(ingest):
     except youtube_api.YouTubeError as e:
         logger.warning(f"Could not read a template broadcast: {e.message}")
     if template:
+        if not title and template.get("title"):
+            # During a weather alert the previous broadcast carries the alert
+            # title: a new broadcast starts from the normal one
+            import alert_titles
+            normal = alert_titles.title_for_new_broadcast(template["title"])
+            if normal:
+                logger.info(f"Template title is a weather-alert title - using the normal title '{normal}'")
+                title = normal
         title = title or template.get("title") or ""
         description = description or template.get("description") or ""
         dvr, latency = template.get("dvr"), template.get("latency")

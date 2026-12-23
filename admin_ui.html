@@ -1271,6 +1271,40 @@
     </div>
   </section>
 
+  <section class="view" id="view-titles">
+    <div class="view-head"><h1>Alert titles</h1><p>While a weather alert is in force, the broadcast&rsquo;s title on YouTube can name it, and go back to normal when the alert ends. The picture and the stream are not touched.</p></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Setup</h2><span class="spacer"></span><span class="pill" id="atPill">&hellip;</span></div>
+      <div class="panel-body">
+        <div class="sched-master" id="atMaster">
+          <label class="sw"><input type="checkbox" id="atEnabled"><i></i></label>
+          <div><div style="font-weight:700">Put weather alerts in the broadcast title</div>
+            <div class="muted">Uses the weather alerts already shown on the stream and the YouTube sign-in you already set up. YouTube is only contacted when an alert starts, changes or ends.</div></div>
+        </div>
+        <div class="lf-form">
+          <label style="grid-column:1/-1">Normal title <span class="muted">(put back when the alert ends; blank = whatever the title was before the alert)</span>
+            <span class="lf-inline"><input type="text" id="atDefault" maxlength="100"><button id="btnAtUseMain" type="button">Use the title it has now</button></span></label>
+          <label style="grid-column:1/-1">Title during an alert <span class="muted">(<b>{alert}</b> becomes the alert&rsquo;s name, <b>{emoji}</b> a matching symbol, <b>{location}</b> your weather location)</span>
+            <input type="text" id="atTemplate" maxlength="200">
+            <span class="muted">For example: <span id="atExample"></span></span></label>
+          <label style="grid-column:1/-1">Normal title of the vertical stream <span class="muted">(blank = the vertical stream&rsquo;s title is never changed)</span>
+            <span class="lf-inline"><input type="text" id="atVertical" maxlength="100"><button id="btnAtUseVert" type="button">Use the title it has now</button></span></label>
+          <label class="lf-check"><input type="checkbox" id="atKindWarning"> Warnings</label>
+          <label class="lf-check"><input type="checkbox" id="atKindWatch"> Watches</label>
+          <label class="lf-check"><input type="checkbox" id="atKindAdvisory"> Advisories</label>
+          <label class="lf-check"><input type="checkbox" id="atKindStatement"> Statements (such as a Special Weather Statement)</label>
+        </div>
+        <table class="kv" id="atInfo" style="margin-top:12px"></table>
+      </div>
+    </div>
+    <div class="savebar">
+      <span class="pill warn" id="atDirty" style="display:none">Not saved yet</span>
+      <span class="muted">Takes effect within a minute. Nothing restarts.</span>
+      <span class="spacer"></span>
+      <button id="btnAtSave" class="primary">Save</button>
+    </div>
+  </section>
+
   <section class="view" id="view-audio">
     <div class="view-head"><h1>Sound</h1><p>Choose what viewers hear. Changing it restarts the stream (a few seconds off air).</p></div>
     <div class="panel">
@@ -1371,6 +1405,32 @@ HA_TOKEN=eyJhbGciOi...   # the long-lived token</div>
           message: "{{ trigger.event.data.message }}"</div>
         <p class="muted" id="haMqttNote"></p>
       </div>
+    </div>
+  </section>
+
+  <section class="view" id="view-snapshot">
+    <div class="view-head"><h1>Snapshot link</h1><p>A still picture of the camera at a web address that needs no login, refreshed every few minutes. Webcam maps such as Windy ask for an address like this.</p></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Setup</h2><span class="spacer"></span><span class="pill" id="psPill">&hellip;</span></div>
+      <div class="panel-body">
+        <div class="sched-master" id="psMaster">
+          <label class="sw"><input type="checkbox" id="psEnabled"><i></i></label>
+          <div><div style="font-weight:700">Share a still picture of the camera</div>
+            <div class="muted">The picture is the camera view on its own, without the graphics, no larger than 1920 x 1080. It has its own port, separate from this page, and that port can only hand out the picture. Anyone who has the address can see it.</div></div>
+        </div>
+        <div class="lf-form">
+          <label>New picture every <span class="muted">(minutes, 1 to 60)</span><input type="number" id="psMinutes" min="1" max="60"></label>
+          <label>Small label in the corner <span class="muted">(optional, such as your name or website)</span><input type="text" id="psLabel" maxlength="60"></label>
+        </div>
+        <table class="kv" id="psInfo" style="margin-top:12px"></table>
+        <img id="psImage" alt="The picture being shared" style="display:none; margin-top:14px; max-width:100%; width:480px; border-radius:10px; border:1px solid var(--line)">
+      </div>
+    </div>
+    <div class="savebar">
+      <span class="pill warn" id="psDirty" style="display:none">Not saved yet</span>
+      <span class="muted">Takes effect within a few seconds. The stream is not touched.</span>
+      <span class="spacer"></span>
+      <button id="btnPsSave" class="primary">Save</button>
     </div>
   </section>
 
@@ -1484,8 +1544,8 @@ const SECTIONS = [
   { id: "home", label: "Home", ico: svgIcon('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>'), pages: [["dashboard", "Home"]] },
   { id: "onair", label: "On Air", ico: svgIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="m10.5 8 4 2.5-4 2.5z"/>'), pages: [["broadcast", "Scenes"], ["automation", "Automatic"]] },
   { id: "overlays", label: "Overlays", ico: svgIcon('<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>'), pages: [["layout", "Layout"], ["weather", "Weather"], ["sponsors", "Sponsors"], ["facts", "Lake Facts"]] },
-  { id: "youtube", label: "YouTube", ico: svgIcon('<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>'), pages: [["youtube", "Broadcasts"], ["stream", "Main stream"], ["vertical", "Vertical stream"], ["audio", "Sound"]] },
-  { id: "system", label: "System", ico: svgIcon('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>'), pages: [["health", "Health"], ["diagnostics", "Troubleshooting"], ["logs", "Logs"], ["homeassistant", "Home Assistant"], ["settings", "Settings"]] },
+  { id: "youtube", label: "YouTube", ico: svgIcon('<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>'), pages: [["youtube", "Broadcasts"], ["stream", "Main stream"], ["vertical", "Vertical stream"], ["titles", "Alert titles"], ["audio", "Sound"]] },
+  { id: "system", label: "System", ico: svgIcon('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>'), pages: [["health", "Health"], ["diagnostics", "Troubleshooting"], ["logs", "Logs"], ["homeassistant", "Home Assistant"], ["snapshot", "Snapshot link"], ["settings", "Settings"]] },
 ];
 const VIEWS = SECTIONS.flatMap(sec => sec.pages.map(pg => pg[0]));
 // Old bookmarks keep working
@@ -1539,6 +1599,8 @@ function lazyLoad(name) {
   if (name === "broadcast") loadScenes();
   else if (name === "automation") { loadScenes(); loadHA(); }
   else if (name === "vertical") loadVertical();
+  else if (name === "titles") loadTitles();
+  else if (name === "snapshot") loadSnapshot();
   else if (name === "youtube") { loadVertical(true); renderBroadcasts(); }
   else if (name === "stream") loadEncoder();
   else if (name === "homeassistant") loadHA();
@@ -2290,6 +2352,128 @@ $("btnVsKey").addEventListener("click", async () => {
       body: JSON.stringify({ name: "youtube_vertical_key", value: v }) });
     $("vsKey").value = ""; toast(r.message); loadVertical(true);
   } catch (e) { toast("The key was not saved: " + e.message, true); }
+});
+
+// ---------- weather-alert titles (YouTube > Alert titles) ----------
+let at = null;
+const AT_KINDS = { warning: "atKindWarning", watch: "atKindWatch", advisory: "atKindAdvisory", statement: "atKindStatement" };
+const AT_EMOJI = [[/TORNADO/, "\u{1F32A}\uFE0F"], [/THUNDERSTORM|LIGHTNING/, "\u26C8\uFE0F"], [/SQUALL|SNOW|BLIZZARD|WINTER/, "\u{1F328}\uFE0F"]];
+function atExample() {
+  // Same rule as the server, for the example under the box while typing
+  const t = $("atTemplate").value.includes("{alert}") ? $("atTemplate").value : (at ? at.default_template : "");
+  return t.replace("{alert}", "Snow Squall Warning").replace("{emoji}", AT_EMOJI[2][1])
+          .replace("{location}", at ? at.location : "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 100);
+}
+function renderTitles(fill) {
+  if (!at) return;
+  const s = at.settings, st = at.status || {}, feed = at.feed || {};
+  if (fill) {
+    $("atEnabled").checked = s.enabled; $("atDefault").value = s.default_title;
+    $("atTemplate").value = s.template; $("atVertical").value = s.vertical_default_title;
+    for (const k in AT_KINDS) $(AT_KINDS[k]).checked = !!s.kinds[k];
+    $("atDirty").style.display = "none";
+  }
+  $("atExample").textContent = atExample();
+  $("atMaster").classList.toggle("on", s.enabled);
+  const active = s.enabled && st.titles && st.titles.length;
+  $("atPill").textContent = !s.enabled ? "Off" : st.error ? "Problem" : active ? "Alert title on" : "Watching";
+  $("atPill").className = !s.enabled ? "pill" : st.error ? "pill err" : active ? "pill warn" : "pill live";
+  const rows = [
+    ["Right now", s.enabled ? esc(st.note || "Starting") : "Off"],
+    ["Weather alerts", feed.ok ? (feed.alerts.length ? esc(feed.alerts.join(", ")) : "None in force")
+                               : `<span style="color:var(--orange)">${esc(feed.note || "Not checked yet")}</span>`],
+    ["Last alert check", esc(fmtAgo(feed.checked))],
+    ["Main stream title now", esc(at.current.primary || "Not known yet")],
+  ];
+  if (at.current.vertical) rows.push(["Vertical stream title now", esc(at.current.vertical)]);
+  if (st.hands_off) rows.push(["Changed by hand", "The title was edited on YouTube during this alert, so it is left alone until the next new alert"]);
+  if (st.error) rows.push(["YouTube said", `<span style="color:var(--orange)">${esc(st.error)}</span> <span class="muted">(tried again every few minutes)</span>`]);
+  if (st.last_write) rows.push(["Last title change", esc(fmtAgo(st.last_write))]);
+  if (!at.youtube_configured) rows.unshift(["Cannot run yet", `<span style="color:var(--orange)">The YouTube sign-in is not set up (System &rsaquo; Settings)</span>`]);
+  if (!at.weather_enabled) rows.unshift(["Cannot run yet", `<span style="color:var(--orange)">The weather overlay is off, so weather alerts are not checked</span>`]);
+  $("atInfo").innerHTML = kvHtml(rows);
+}
+async function loadTitles(quiet) {
+  try { at = await api("/api/titles"); renderTitles($("atDirty").style.display === "none"); }
+  catch (e) {
+    if (!quiet) toast(/404|not found/i.test(e.message) ? "Alert titles are not in this version yet." : "Alert titles: " + e.message, true);
+  }
+}
+setInterval(() => { if (viewOpen("titles")) loadTitles(true); }, 10000);
+["atEnabled", "atDefault", "atTemplate", "atVertical", ...Object.values(AT_KINDS)].forEach(id => {
+  ["input", "change"].forEach(ev => $(id).addEventListener(ev, () => {
+    $("atDirty").style.display = ""; $("atExample").textContent = atExample(); }));
+});
+$("btnAtUseMain").addEventListener("click", () => {
+  if (!at || !at.current.primary) { toast("The main stream's title is not known yet. Open YouTube > Broadcasts first.", true); return; }
+  if (at.status.titles.some(t => t.title === at.current.primary)) { toast("That is the alert title. Type the normal one instead.", true); return; }
+  $("atDefault").value = at.current.primary; $("atDirty").style.display = "";
+});
+$("btnAtUseVert").addEventListener("click", () => {
+  if (!at || !at.current.vertical) { toast("No vertical stream title is known yet.", true); return; }
+  if (at.status.titles.some(t => t.title === at.current.vertical)) { toast("That is the alert title. Type the normal one instead.", true); return; }
+  $("atVertical").value = at.current.vertical; $("atDirty").style.display = "";
+});
+$("btnAtSave").addEventListener("click", async () => {
+  const kinds = {};
+  for (const k in AT_KINDS) kinds[k] = $(AT_KINDS[k]).checked;
+  const body = { enabled: $("atEnabled").checked, default_title: $("atDefault").value.trim(),
+                 template: $("atTemplate").value.trim(), vertical_default_title: $("atVertical").value.trim(), kinds };
+  try {
+    const r = await api("/api/titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    at = r; $("atDirty").style.display = "none"; renderTitles(true); toast(r.message);
+  } catch (e) { toast("Not saved: " + e.message, true); }
+});
+
+// ---------- public snapshot (System > Snapshot link) ----------
+let ps = null, psShown = 0;
+function renderSnapshot(fill) {
+  if (!ps) return;
+  const s = ps.settings, st = ps.status || {};
+  if (fill) {
+    $("psEnabled").checked = s.enabled; $("psMinutes").value = s.interval_minutes; $("psLabel").value = s.label;
+    $("psDirty").style.display = "none";
+  }
+  $("psMaster").classList.toggle("on", s.enabled);
+  const state = !s.enabled ? "off" : st.listen_error ? "err" : !st.listening ? "starting" : st.has_image ? (st.error ? "stale" : "ok") : "waiting";
+  $("psPill").textContent = { off: "Off", err: "Problem", starting: "Starting", ok: "Sharing", stale: "Showing an older picture", waiting: "Waiting for a picture" }[state];
+  $("psPill").className = { off: "pill", err: "pill err", starting: "pill warn", ok: "pill live", stale: "pill warn", waiting: "pill warn" }[state];
+  const local = `${location.protocol}//${location.hostname}:${ps.port}${ps.route}`;
+  const rows = [];
+  if (s.enabled) {
+    rows.push(["Address on your network", `<a href="${esc(local)}" target="_blank" rel="noopener">${esc(local)}</a>`]);
+    rows.push(["For the internet", `Send port ${ps.port} of this computer out through your router or reverse proxy, and give out that address ending in <b>${esc(ps.route)}</b>. Leave this page&rsquo;s own port private.`]);
+    rows.push(["Last picture", st.last_ok ? esc(fmtAgo(st.last_ok)) + (st.width ? ` <span class="muted">(${st.width} x ${st.height}, ${Math.round(st.bytes / 1024)} KB)</span>` : "") : "None yet"]);
+    if (st.listen_error) rows.push(["Problem", `<span style="color:var(--orange)">${esc(st.listen_error)}</span>`]);
+    if (st.error) rows.push(["Camera", `<span style="color:var(--orange)">${esc(st.error)}</span> <span class="muted">(the last good picture stays; tried again every minute)</span>`]);
+  } else {
+    rows.push(["Right now", "Off. The port is closed and no picture is taken."]);
+  }
+  $("psInfo").innerHTML = kvHtml(rows);
+  const img = $("psImage");
+  if (s.enabled && st.has_image) {
+    if (psShown !== st.last_ok) { psShown = st.last_ok; img.src = "/api/snapshot/image?t=" + st.last_ok; }
+    img.style.display = "";
+  } else { img.style.display = "none"; psShown = 0; }
+}
+async function loadSnapshot(quiet) {
+  try { ps = await api("/api/snapshot"); renderSnapshot($("psDirty").style.display === "none"); }
+  catch (e) {
+    if (!quiet) toast(/404|not found/i.test(e.message) ? "The snapshot link is not in this version yet." : "Snapshot link: " + e.message, true);
+  }
+}
+setInterval(() => { if (viewOpen("snapshot")) loadSnapshot(true); }, 5000);
+["psEnabled", "psMinutes", "psLabel"].forEach(id => {
+  ["input", "change"].forEach(ev => $(id).addEventListener(ev, () => { $("psDirty").style.display = ""; }));
+});
+$("btnPsSave").addEventListener("click", async () => {
+  const body = { enabled: $("psEnabled").checked, interval_minutes: Number($("psMinutes").value), label: $("psLabel").value.trim() };
+  if (body.enabled && !(ps && ps.settings.enabled) &&
+      !confirm("Switch the snapshot link on?\n\nAnyone who can reach port " + (ps ? ps.port : 9997) + " will be able to see a still picture of the camera. Nothing else is shared.")) return;
+  try {
+    const r = await api("/api/snapshot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    ps = r; $("psDirty").style.display = "none"; renderSnapshot(true); toast(r.message);
+  } catch (e) { toast("Not saved: " + e.message, true); }
 });
 
 // ---------- video encoder (YouTube > Primary feed) ----------
