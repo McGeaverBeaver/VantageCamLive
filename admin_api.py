@@ -66,6 +66,7 @@ import chat_game
 import vertical_stream
 import alert_titles
 import broadcast_rollover
+import vertical_rescue
 import public_snapshot
 
 # ==============================================================================
@@ -2215,6 +2216,12 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": ok, "message": msg})
         elif path == "/api/youtube/privacy":
             self._handle_privacy(query)
+        elif path == "/api/youtube/vertical/start":
+            # "Start it now": Go Live on the waiting vertical broadcast (or
+            # make one). Can take a minute while YouTube changes state.
+            ok, message = vertical_rescue.rescue_now()
+            log(f"Vertical broadcast start asked from the WebUI: {message}")
+            self.send_json({"ok": ok, "message": message}, 200 if ok else 409)
         elif path == "/api/stream/restart":
             ok, msg = signal_broadcast_restart("manual restart from WebUI")
             self.send_json({"ok": ok, "message": msg}, 200 if ok else 409)

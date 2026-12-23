@@ -2834,15 +2834,32 @@ function renderBroadcasts() {
   const feed = `<div style="margin-top:10px;font-size:13px">Being sent from here: <b>${esc(fwd.label || fwd.state || "unknown")}</b>` +
     (fwd.note ? ` <span class="muted">${esc(fwd.note)}</span>` : "") + "</div>" +
     (v.sync_note ? `<div style="margin-top:6px;font-size:13px;color:var(--orange)">${esc(v.sync_note)}</div>` : "");
-  bcCard("vertical", v.broadcast, v.ingest,
-    yt.vertical ? v.note : "This version does not report the vertical broadcast separately yet.", feed);
+  // YouTube receives the vertical stream but shows it nowhere: say so, and offer the way out
+  const vb = v.broadcast, receiving = v.ingest && v.ingest.stream_status === "active";
+  let help = "", note = yt.vertical ? v.note : "This version does not report the vertical broadcast separately yet.";
+  if (yt.vertical && receiving && (!vb || (vb.state !== "active" && vb.lifecycle !== "liveStarting"))) {
+    const what = vb ? "YouTube is receiving the vertical stream and a broadcast is ready, but YouTube has not started it, so nobody can watch it yet."
+                    : "YouTube is receiving the vertical stream, but there is no broadcast to show it in, so nobody can watch it yet.";
+    if (!vb) note = "No vertical broadcast on YouTube.";
+    help = `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--orange);border-radius:10px;font-size:13px">
+      <b>${what}</b> This happens when the stream reconnects quickly, for example after an update.
+      Automatic recovery starts it by itself after about two minutes.
+      <div style="margin-top:8px"><button data-vstart="1" class="primary">${vb ? "Start it now" : "Create a broadcast and start it now"}</button></div></div>`;
+  }
+  bcCard("vertical", vb, v.ingest, note, feed + help);
   $("bcFollowRow").style.display = "flex";
   $("bcFollow").checked = vs.settings.follow_privacy !== false;
 }
 $("view-youtube").addEventListener("click", async (ev) => {
   const t = ev.target.closest("button");
   if (!t) return;
-  if (t.dataset.copy) {
+  if (t.dataset.vstart) {
+    t.disabled = true; t.textContent = "Starting\u2026 this can take a minute";
+    try {
+      const r = await api("/api/youtube/vertical/start", { method: "POST" });
+      toast(r.message); refreshStatus();
+    } catch (e) { toast("Not started: " + e.message, true); t.disabled = false; t.textContent = "Try again"; }
+  } else if (t.dataset.copy) {
     try { await navigator.clipboard.writeText(t.dataset.copy); toast("Link copied. Paste it wherever you want to share it."); }
     catch (e) { prompt("Copy the link:", t.dataset.copy); }
   } else if (t.dataset.player) {

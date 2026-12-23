@@ -96,6 +96,7 @@ COPY vertical_stream.py /vertical_stream.py
 COPY decode_guard.py /decode_guard.py
 COPY alert_titles.py /alert_titles.py
 COPY broadcast_rollover.py /broadcast_rollover.py
+COPY vertical_rescue.py /vertical_rescue.py
 COPY public_snapshot.py /public_snapshot.py
 RUN sed -i 's/\r$//' /secrets_store.py /redact.py /relays.py /rtmp_relay.py /vertical_stream.py /start.sh /weather.py /audio_api.py /watchdog.py /admin_api.py /overlay_layout.py /ingest_probe.py /youtube_api.py /events.py /sponsors.py /sun_times.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py \
     && chmod +x /start.sh /watchdog.py /admin_api.py /ingest_probe.py /scenes.py /mqtt_bridge.py /scene_schedule.py /presence_rules.py /ha_bridge.py

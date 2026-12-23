@@ -1716,6 +1716,14 @@ def run_watchdog():
     # Initial delay to let everything start up (the per-encoder startup grace
     # in the loop below covers restarts; this one just avoids a burst of
     # pointless polls while the container is still booting)
+    if GO_LIVE_ENABLED and youtube_api_configured():
+        # The vertical 9:16 broadcast gets the same Go Live help as the main one
+        try:
+            import vertical_rescue
+            vertical_rescue.start()
+            logger.info("Vertical broadcast recovery: on")
+        except Exception as e:
+            logger.warning(f"Vertical broadcast recovery could not start: {e}")
     logger.info(f"Waiting {STARTUP_DELAY} seconds for initial stream startup...")
     interruptible_sleep(STARTUP_DELAY)
 

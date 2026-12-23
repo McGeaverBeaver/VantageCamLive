@@ -477,6 +477,26 @@ class YouTubeClient:
                                data=body, method="PUT")
         return result.get("status", {}).get("privacyStatus")
 
+    def set_auto_stop(self, broadcast_id, enabled):
+        """Change only "end the broadcast when the stream stops" (auto-stop).
+        The rest of the broadcast's settings are read first and sent back as
+        they are (liveBroadcasts.list + update, 1 unit each). Returns True
+        when something was changed."""
+        params = urlencode({"part": "id,contentDetails", "id": broadcast_id})
+        items = (self._request(f"{API_BASE}/liveBroadcasts?{params}") or {}).get("items") or []
+        if not items:
+            return False
+        details = dict(items[0].get("contentDetails") or {})
+        if details.get("enableAutoStop") is bool(enabled):
+            return False
+        details["enableAutoStop"] = bool(enabled)
+        for read_only in ("boundStreamId", "boundStreamLastUpdateTimeMs"):
+            details.pop(read_only, None)
+        body = json.dumps({"id": broadcast_id, "contentDetails": details}).encode()
+        self._request(f"{API_BASE}/liveBroadcasts?{urlencode({'part': 'contentDetails'})}",
+                      data=body, method="PUT", timeout=20)
+        return True
+
     def set_title(self, broadcast_id, title, expect=None):
         """Change a broadcast's title (liveBroadcasts.list + update, 1 quota
         unit each). The description and start time are sent back unchanged,
